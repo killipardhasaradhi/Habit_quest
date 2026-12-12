@@ -1,0 +1,722 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVE HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        ('email' in request.auth.token &&
+         'email_verified' in request.auth.token &&
+         request.auth.token.email == 'pardhasaradhikilli273@gmail.com' &&
+         request.auth.token.email_verified == true)
+      );
+    }
+
+    function isVerifiedOrganiser() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ORGANISER';
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    // --- VALIDATION BLUEPRINTS ---
+
+    function isValidUserProfile(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        isBoundedString(data.displayName, 1, 60) &&
+        isBoundedString(data.username, 3, 30) &&
+        data.username.matches('^[a-zA-Z0-9_]+$') &&
+        (!('bio' in data) || isBoundedString(data.bio, 0, 200)) &&
+        (!('avatarColorHex' in data) || isBoundedString(data.avatarColorHex, 4, 20)) &&
+        (!('avatarIcon' in data) || isBoundedString(data.avatarIcon, 1, 40)) &&
+        (!('collegeName' in data) || isBoundedString(data.collegeName, 0, 80)) &&
+        (!('department' in data) || isBoundedString(data.department, 0, 60)) &&
+        (!('hostel' in data) || isBoundedString(data.hostel, 0, 60)) &&
+        (!('academicYear' in data) || isBoundedString(data.academicYear, 0, 30)) &&
+        (!('goals' in data) || (data.goals is list && data.goals.size() <= 10 && (data.goals.size() == 0 || data.goals[0] is string))) &&
+        data.profileVisibility in ['PUBLIC', 'FRIENDS', 'PRIVATE'] &&
+        data.leaderboardOptIn is bool &&
+        data.xp is int && data.xp >= 0 && data.xp <= 10000000 &&
+        data.level is int && data.level >= 1 && data.level <= 999 &&
+        data.coins is int && data.coins >= 0 && data.coins <= 10000000 &&
+        (!('unlockedItems' in data) || (data.unlockedItems is list && data.unlockedItems.size() <= 50 && (data.unlockedItems.size() == 0 || data.unlockedItems[0] is string))) &&
+        data.role in ['STUDENT', 'ORGANISER', 'ADMIN'] &&
+        (!('verifiedCollegeId' in data) || isBoundedString(data.verifiedCollegeId, 0, 128)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivateSettings(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        (!('email' in data) || isBoundedString(data.email, 0, 160)) &&
+        data.aiRecommendationsEnabled is bool &&
+        data.aiShareHabits is bool &&
+        data.aiShareStats is bool &&
+        data.habitRemindersEnabled is bool &&
+        data.taskRemindersEnabled is bool &&
+        data.socialNotificationsEnabled is bool &&
+        data.quietHoursStart is int && data.quietHoursStart >= 0 && data.quietHoursStart <= 23 &&
+        data.quietHoursEnd is int && data.quietHoursEnd >= 0 && data.quietHoursEnd <= 23 &&
+        data.deactivated is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTaskItem(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        isBoundedString(data.title, 1, 120) &&
+        (!('notes' in data) || isBoundedString(data.notes, 0, 1000)) &&
+        isBoundedString(data.category, 1, 40) &&
+        data.priority in ['LOW', 'MEDIUM', 'HIGH'] &&
+        data.dueDateMillis is int && data.dueDateMillis >= 0 &&
+        data.completed is bool &&
+        (!('completedAtMillis' in data) || (data.completedAtMillis is int && data.completedAtMillis >= 0)) &&
+        (!('subtasks' in data) || (data.subtasks is list && data.subtasks.size() <= 20 && (data.subtasks.size() == 0 || data.subtasks[0] is string))) &&
+        (!('completedSubtasks' in data) || (data.completedSubtasks is list && data.completedSubtasks.size() <= 20 && (data.completedSubtasks.size() == 0 || data.completedSubtasks[0] is string))) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidHabitItem(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        isBoundedString(data.title, 1, 120) &&
+        (!('description' in data) || isBoundedString(data.description, 0, 400)) &&
+        isBoundedString(data.category, 1, 40) &&
+        data.scheduleType in ['DAILY', 'WEEKLY_DAYS', 'FLEX_WEEKLY'] &&
+        (!('scheduledDays' in data) || (data.scheduledDays is list && data.scheduledDays.size() <= 7 && (data.scheduledDays.size() == 0 || data.scheduledDays[0] is int))) &&
+        data.weeklyTargetCount is int && data.weeklyTargetCount >= 1 && data.weeklyTargetCount <= 7 &&
+        data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 100000 &&
+        data.minCompletionValue is int && data.minCompletionValue >= 1 && data.minCompletionValue <= data.targetValue &&
+        isBoundedString(data.unit, 1, 30) &&
+        data.reduceGoal is bool &&
+        data.difficulty in ['EASY', 'MEDIUM', 'HARD'] &&
+        data.priority in ['LOW', 'MEDIUM', 'HIGH'] &&
+        data.visibility in ['PRIVATE', 'FRIENDS', 'PUBLIC'] &&
+        (!('routineId' in data) || isBoundedString(data.routineId, 0, 128)) &&
+        (!('stackAfterHabitId' in data) || isBoundedString(data.stackAfterHabitId, 0, 128)) &&
+        data.paused is bool &&
+        data.archived is bool &&
+        data.currentStreak is int && data.currentStreak >= 0 && data.currentStreak <= 100000 &&
+        data.bestStreak is int && data.bestStreak >= 0 && data.bestStreak <= 100000 &&
+        isBoundedString(data.startDateKey, 8, 16) &&
+        (!('endDateKey' in data) || isBoundedString(data.endDateKey, 0, 16)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoutine(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        isBoundedString(data.title, 1, 100) &&
+        (!('description' in data) || isBoundedString(data.description, 0, 300)) &&
+        data.orderedHabitIds is list && data.orderedHabitIds.size() <= 20 &&
+        (data.orderedHabitIds.size() == 0 || data.orderedHabitIds[0] is string) &&
+        (!('reminderTime' in data) || isBoundedString(data.reminderTime, 0, 20)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCheckIn(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        isBoundedString(data.habitId, 1, 128) &&
+        isBoundedString(data.dateKey, 8, 16) &&
+        data.loggedValue is int && data.loggedValue >= 0 && data.loggedValue <= 100000 &&
+        data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 100000 &&
+        data.status in ['COMPLETED', 'PARTIAL', 'MISSED', 'PENDING', 'REST_DAY'] &&
+        (!('sourceRoutineId' in data) || isBoundedString(data.sourceRoutineId, 0, 128)) &&
+        data.editCount is int && data.editCount >= 0 && data.editCount <= 100 &&
+        (!('lastEditNote' in data) || isBoundedString(data.lastEditNote, 0, 200)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidXpLedger(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        data.sourceType in ['CHECKIN', 'TASK', 'CHALLENGE', 'STREAK', 'QUEST', 'REWARD_REDEEM'] &&
+        isBoundedString(data.sourceId, 1, 160) &&
+        isBoundedString(data.description, 1, 200) &&
+        data.xpDelta is int && data.xpDelta >= 0 && data.xpDelta <= 500 &&
+        data.coinDelta is int && data.coinDelta >= -10000 && data.coinDelta <= 500 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidNotification(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        isBoundedString(data.title, 1, 120) &&
+        isBoundedString(data.body, 1, 300) &&
+        isBoundedString(data.type, 1, 40) &&
+        data.read is bool &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidRedemption(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        isBoundedString(data.rewardId, 1, 128) &&
+        isBoundedString(data.rewardTitle, 1, 120) &&
+        data.coinCost is int && data.coinCost >= 0 && data.coinCost <= 100000 &&
+        data.fulfilmentStatus in ['UNLOCKED', 'CLAIMED', 'FULFILLED'] &&
+        data.virtualOnly is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChallengeMembership(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        isBoundedString(data.challengeId, 1, 128) &&
+        isBoundedString(data.challengeTitle, 1, 120) &&
+        data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 100000 &&
+        isBoundedString(data.unit, 1, 30) &&
+        data.currentProgress is int && data.currentProgress >= 0 && data.currentProgress <= 1000000 &&
+        data.status in ['ACTIVE', 'COMPLETED', 'LEFT'] &&
+        data.xpReward is int && data.xpReward >= 0 && data.xpReward <= 5000 &&
+        (!('lastContributedDateKey' in data) || isBoundedString(data.lastContributedDateKey, 0, 16)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChallenge(data) {
+      return isBoundedString(data.creatorId, 1, 128) &&
+        isBoundedString(data.creatorName, 1, 80) &&
+        data.creatorRole in ['PLATFORM', 'STUDENT', 'ORGANISER', 'ADMIN'] &&
+        isBoundedString(data.title, 3, 120) &&
+        isBoundedString(data.description, 3, 600) &&
+        isBoundedString(data.category, 1, 40) &&
+        data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 100000 &&
+        isBoundedString(data.unit, 1, 30) &&
+        data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 365 &&
+        data.visibility in ['PUBLIC', 'PRIVATE'] &&
+        data.verificationMode in ['SELF', 'FRIEND', 'EVIDENCE', 'ORGANISER'] &&
+        isBoundedString(data.rulesSummary, 3, 400) &&
+        isBoundedString(data.inviteCode, 0, 24) &&
+        data.participantLimit is int && data.participantLimit >= 1 && data.participantLimit <= 100000 &&
+        data.participantCount is int && data.participantCount >= 0 && data.participantCount <= 100000 &&
+        (!('collegeId' in data) || isBoundedString(data.collegeId, 0, 128)) &&
+        data.xpReward is int && data.xpReward >= 10 && data.xpReward <= 1000 &&
+        data.coinReward is int && data.coinReward >= 0 && data.coinReward <= 500 &&
+        data.officialCollege is bool &&
+        data.moderationStatus in ['APPROVED', 'PENDING', 'FLAGGED', 'REMOVED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFriendship(data) {
+      return data.userIds is list && data.userIds.size() == 2 &&
+        data.userIds[0] is string && data.userIds[1] is string &&
+        isBoundedString(data.requesterId, 1, 128) &&
+        isBoundedString(data.recipientId, 1, 128) &&
+        data.requesterId in data.userIds &&
+        data.recipientId in data.userIds &&
+        isBoundedString(data.requesterName, 1, 80) &&
+        isBoundedString(data.recipientName, 1, 80) &&
+        data.status in ['PENDING', 'ACCEPTED', 'BLOCKED'] &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStudyGroup(data) {
+      return isBoundedString(data.name, 2, 80) &&
+        isBoundedString(data.description, 0, 300) &&
+        isBoundedString(data.leaderId, 1, 128) &&
+        data.memberIds is list && data.memberIds.size() >= 1 && data.memberIds.size() <= 50 &&
+        data.memberIds[0] is string &&
+        data.leaderId in data.memberIds &&
+        data.moderatorIds is list && data.moderatorIds.size() <= 10 &&
+        (data.moderatorIds.size() == 0 || data.moderatorIds[0] is string) &&
+        data.privacy in ['PRIVATE', 'INVITE_ONLY'] &&
+        isBoundedString(data.inviteCode, 4, 24) &&
+        isBoundedString(data.sharedGoalTitle, 0, 120) &&
+        data.sharedGoalTarget is int && data.sharedGoalTarget >= 1 && data.sharedGoalTarget <= 1000000 &&
+        data.sharedGoalProgress is int && data.sharedGoalProgress >= 0 && data.sharedGoalProgress <= 1000000 &&
+        isBoundedString(data.sharedGoalUnit, 1, 30) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCollegeCommunity(data) {
+      return isBoundedString(data.name, 2, 120) &&
+        isBoundedString(data.city, 2, 80) &&
+        data.verified is bool &&
+        data.memberCount is int && data.memberCount >= 0 &&
+        data.departments is list && data.departments.size() <= 30 &&
+        (data.departments.size() == 0 || data.departments[0] is string) &&
+        data.hostels is list && data.hostels.size() <= 30 &&
+        (data.hostels.size() == 0 || data.hostels[0] is string) &&
+        data.organiserUids is list && data.organiserUids.size() <= 30 &&
+        (data.organiserUids.size() == 0 || data.organiserUids[0] is string) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCompetition(data) {
+      return isBoundedString(data.title, 3, 120) &&
+        isBoundedString(data.description, 3, 400) &&
+        data.scope in ['INDIVIDUAL', 'FRIENDS', 'GROUP', 'HOSTEL', 'DEPARTMENT', 'COLLEGE'] &&
+        data.visibility in ['PUBLIC', 'PRIVATE'] &&
+        (!('collegeId' in data) || isBoundedString(data.collegeId, 0, 128)) &&
+        isBoundedString(data.organiserId, 1, 128) &&
+        data.participantUids is list && data.participantUids.size() <= 100 &&
+        (data.participantUids.size() == 0 || data.participantUids[0] is string) &&
+        isBoundedString(data.rulesSummary, 3, 400) &&
+        isBoundedString(data.targetUnit, 1, 30) &&
+        data.status in ['OPEN', 'ACTIVE', 'COMPLETED'] &&
+        (!('winnerName' in data) || isBoundedString(data.winnerName, 0, 80)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidReport(data) {
+      return isBoundedString(data.reporterId, 1, 128) &&
+        data.targetType in ['CHALLENGE', 'USER', 'GROUP', 'APPEAL'] &&
+        isBoundedString(data.targetId, 1, 128) &&
+        isBoundedString(data.reason, 2, 120) &&
+        isBoundedString(data.details, 0, 600) &&
+        data.status in ['OPEN', 'REVIEWED', 'RESOLVED', 'DISMISSED'] &&
+        (!('adminNote' in data) || isBoundedString(data.adminNote, 0, 400)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidOrganiserRequest(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        isBoundedString(data.userName, 1, 80) &&
+        isBoundedString(data.collegeId, 1, 128) &&
+        isBoundedString(data.collegeName, 2, 120) &&
+        isBoundedString(data.roleReason, 5, 500) &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        (!('reviewedBy' in data) || isBoundedString(data.reviewedBy, 0, 128)) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return isBoundedString(data.actorId, 1, 128) &&
+        isBoundedString(data.actorEmail, 1, 160) &&
+        isBoundedString(data.action, 2, 80) &&
+        isBoundedString(data.targetType, 2, 60) &&
+        isBoundedString(data.targetId, 1, 128) &&
+        isBoundedString(data.details, 1, 500) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    // --- ADMINS REGISTRY ---
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId) || isAdmin();
+      allow list, create, update, delete: if false;
+    }
+
+    // --- ENGINE 1: USER PROFILES & SUBCOLLECTIONS ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (
+        isOwner(userId) || existing().profileVisibility == 'PUBLIC' || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.profileVisibility == 'PUBLIC' ||
+        isAdmin()
+      );
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().role == 'STUDENT' &&
+        incoming().xp == 0 &&
+        incoming().level == 1 &&
+        incoming().coins == 0 &&
+        incoming().keys().hasAll(['userId', 'displayName', 'username', 'profileVisibility', 'leaderboardOptIn', 'xp', 'level', 'coins', 'role', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'username', 'bio', 'avatarColorHex', 'avatarIcon', 'collegeName', 'department', 'hostel', 'academicYear', 'goals', 'profileVisibility', 'leaderboardOptIn', 'xp', 'level', 'coins', 'unlockedItems', 'role', 'verifiedCollegeId', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isValidId(userId) && isSignedIn() && isValidUserProfile(incoming()) && (
+        (isAdmin() &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt) ||
+        (isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().role == existing().role &&
+          incoming().xp >= existing().xp &&
+          incoming().xp <= existing().xp + 500 &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'username', 'bio', 'avatarColorHex', 'avatarIcon',
+            'collegeName', 'department', 'hostel', 'academicYear', 'goals',
+            'profileVisibility', 'leaderboardOptIn', 'xp', 'level', 'coins',
+            'unlockedItems', 'verifiedCollegeId', 'updatedAt'
+          ]))
+      );
+
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // Private PII & AI consent
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(docId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'aiRecommendationsEnabled', 'aiShareHabits', 'aiShareStats', 'habitRemindersEnabled', 'taskRemindersEnabled', 'socialNotificationsEnabled', 'quietHoursStart', 'quietHoursEnd', 'deactivated', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'email', 'aiRecommendationsEnabled', 'aiShareHabits', 'aiShareStats', 'habitRemindersEnabled', 'taskRemindersEnabled', 'socialNotificationsEnabled', 'quietHoursStart', 'quietHoursEnd', 'deactivated', 'createdAt', 'updatedAt']) &&
+          isValidPrivateSettings(incoming());
+        allow update: if isValidId(userId) && isValidId(docId) && isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidPrivateSettings(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'aiRecommendationsEnabled', 'aiShareHabits', 'aiShareStats', 'habitRemindersEnabled', 'taskRemindersEnabled', 'socialNotificationsEnabled', 'quietHoursStart', 'quietHoursEnd', 'deactivated', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+      }
+
+      // Tasks (Engine 2 - separate from habits)
+      match /tasks/{taskId} {
+        allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(taskId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'title', 'category', 'priority', 'dueDateMillis', 'completed', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'notes', 'category', 'priority', 'dueDateMillis', 'completed', 'completedAtMillis', 'subtasks', 'completedSubtasks', 'createdAt', 'updatedAt']) &&
+          isValidTaskItem(incoming());
+        allow update: if isValidId(userId) && isValidId(taskId) && isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidTaskItem(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'category', 'priority', 'dueDateMillis', 'completed', 'completedAtMillis', 'subtasks', 'completedSubtasks', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
+      }
+
+      // Habits (Engine 2)
+      match /habits/{habitId} {
+        allow get: if isValidId(userId) && isValidId(habitId) && (isOwner(userId) || existing().visibility == 'PUBLIC');
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(habitId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'title', 'category', 'scheduleType', 'weeklyTargetCount', 'targetValue', 'minCompletionValue', 'unit', 'reduceGoal', 'difficulty', 'priority', 'visibility', 'paused', 'archived', 'currentStreak', 'bestStreak', 'startDateKey', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'description', 'category', 'scheduleType', 'scheduledDays', 'weeklyTargetCount', 'targetValue', 'minCompletionValue', 'unit', 'reduceGoal', 'difficulty', 'priority', 'visibility', 'routineId', 'stackAfterHabitId', 'paused', 'archived', 'currentStreak', 'bestStreak', 'startDateKey', 'endDateKey', 'createdAt', 'updatedAt']) &&
+          isValidHabitItem(incoming());
+        allow update: if isValidId(userId) && isValidId(habitId) && isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidHabitItem(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'scheduleType', 'scheduledDays', 'weeklyTargetCount', 'targetValue', 'minCompletionValue', 'unit', 'reduceGoal', 'difficulty', 'priority', 'visibility', 'routineId', 'stackAfterHabitId', 'paused', 'archived', 'currentStreak', 'bestStreak', 'startDateKey', 'endDateKey', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(habitId) && isOwner(userId);
+      }
+
+      // Habit Routines (Engine 2)
+      match /routines/{routineId} {
+        allow get: if isValidId(userId) && isValidId(routineId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(routineId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'title', 'orderedHabitIds', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'description', 'orderedHabitIds', 'reminderTime', 'createdAt', 'updatedAt']) &&
+          isValidRoutine(incoming());
+        allow update: if isValidId(userId) && isValidId(routineId) && isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidRoutine(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'orderedHabitIds', 'reminderTime', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(routineId) && isOwner(userId);
+      }
+
+      // Idempotent Daily Check-ins (Engine 2)
+      match /checkins/{checkinId} {
+        allow get: if isValidId(userId) && isValidId(checkinId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(checkinId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'habitId', 'dateKey', 'loggedValue', 'targetValue', 'status', 'editCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'habitId', 'dateKey', 'loggedValue', 'targetValue', 'status', 'sourceRoutineId', 'editCount', 'lastEditNote', 'createdAt', 'updatedAt']) &&
+          isValidCheckIn(incoming());
+        allow update: if isValidId(userId) && isValidId(checkinId) && isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().habitId == existing().habitId &&
+          incoming().dateKey == existing().dateKey &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().editCount == existing().editCount + 1 &&
+          isValidCheckIn(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['loggedValue', 'targetValue', 'status', 'sourceRoutineId', 'editCount', 'lastEditNote', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(checkinId) && isOwner(userId);
+      }
+
+      // Deduplicated XP & Coin Ledger (Engine 4) — append-only, immutable once created!
+      match /xp_ledger/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(entryId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'sourceType', 'sourceId', 'description', 'xpDelta', 'coinDelta', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'sourceType', 'sourceId', 'description', 'xpDelta', 'coinDelta', 'createdAt']) &&
+          isValidXpLedger(incoming());
+        allow update, delete: if false;
+      }
+
+      // Notification History
+      match /notifications/{notifId} {
+        allow get: if isValidId(userId) && isValidId(notifId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(notifId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'title', 'body', 'type', 'read', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'body', 'type', 'read', 'createdAt']) &&
+          isValidNotification(incoming());
+        allow update: if isValidId(userId) && isValidId(notifId) && isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidNotification(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isValidId(userId) && isValidId(notifId) && isOwner(userId);
+      }
+
+      // Reward Redemptions
+      match /redemptions/{redemptionId} {
+        allow get: if isValidId(userId) && isValidId(redemptionId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(userId) && isValidId(redemptionId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().fulfilmentStatus in ['UNLOCKED', 'CLAIMED'] &&
+          incoming().keys().hasAll(['userId', 'rewardId', 'rewardTitle', 'coinCost', 'fulfilmentStatus', 'virtualOnly', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'rewardId', 'rewardTitle', 'coinCost', 'fulfilmentStatus', 'virtualOnly', 'createdAt', 'updatedAt']) &&
+          isValidRedemption(incoming());
+        allow update: if isValidId(userId) && isValidId(redemptionId) && isAdmin() &&
+          isValidRedemption(incoming());
+        allow delete: if false;
+      }
+
+      // Challenge Memberships
+      match /challenge_memberships/{challengeId} {
+        allow get: if isValidId(userId) && isValidId(challengeId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().challengeId == challengeId &&
+          incoming().keys().hasAll(['userId', 'challengeId', 'challengeTitle', 'targetValue', 'unit', 'currentProgress', 'status', 'xpReward', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'challengeId', 'challengeTitle', 'targetValue', 'unit', 'currentProgress', 'status', 'xpReward', 'lastContributedDateKey', 'createdAt', 'updatedAt']) &&
+          isValidChallengeMembership(incoming());
+        allow update: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().challengeId == existing().challengeId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidChallengeMembership(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['currentProgress', 'status', 'lastContributedDateKey', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId);
+      }
+    }
+
+    // --- ENGINE 3: CHALLENGES ---
+    match /challenges/{challengeId} {
+      allow get: if isValidId(challengeId) && isSignedIn() && (
+        existing().visibility == 'PUBLIC' || existing().creatorId == request.auth.uid || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.visibility == 'PUBLIC' ||
+        resource.data.creatorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(challengeId) && isSignedIn() &&
+        incoming().creatorId == request.auth.uid &&
+        (incoming().officialCollege == false || isVerifiedOrganiser() || isAdmin()) &&
+        (incoming().creatorRole == 'STUDENT' ||
+         (incoming().creatorRole == 'ORGANISER' && isVerifiedOrganiser()) ||
+         ((incoming().creatorRole == 'PLATFORM' || incoming().creatorRole == 'ADMIN') && isAdmin())) &&
+        incoming().keys().hasAll(['creatorId', 'creatorName', 'creatorRole', 'title', 'description', 'category', 'targetValue', 'unit', 'durationDays', 'visibility', 'verificationMode', 'rulesSummary', 'inviteCode', 'participantLimit', 'participantCount', 'xpReward', 'coinReward', 'officialCollege', 'moderationStatus', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['creatorId', 'creatorName', 'creatorRole', 'title', 'description', 'category', 'targetValue', 'unit', 'durationDays', 'visibility', 'verificationMode', 'rulesSummary', 'inviteCode', 'participantLimit', 'participantCount', 'collegeId', 'xpReward', 'coinReward', 'officialCollege', 'moderationStatus', 'createdAt', 'updatedAt']) &&
+        isValidChallenge(incoming());
+      allow update: if isValidId(challengeId) && isSignedIn() && isValidChallenge(incoming()) && (
+        (isAdmin() && incoming().creatorId == existing().creatorId && incoming().createdAt == existing().createdAt) ||
+        (existing().creatorId == request.auth.uid &&
+          incoming().creatorId == existing().creatorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().officialCollege == existing().officialCollege &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'rulesSummary', 'participantLimit', 'participantCount', 'updatedAt'])) ||
+        (existing().visibility == 'PUBLIC' &&
+          incoming().creatorId == existing().creatorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['participantCount', 'updatedAt']) &&
+          incoming().participantCount >= 0 &&
+          incoming().participantCount <= existing().participantLimit)
+      );
+      allow delete: if isValidId(challengeId) && (
+        (isSignedIn() && existing().creatorId == request.auth.uid) || isAdmin()
+      );
+    }
+
+    // --- ENGINE 3: FRIENDSHIPS ---
+    match /friendships/{friendshipId} {
+      allow get: if isValidId(friendshipId) && isSignedIn() && (
+        request.auth.uid in existing().userIds
+      );
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.userIds);
+      allow create: if isValidId(friendshipId) && isSignedIn() &&
+        incoming().requesterId == request.auth.uid &&
+        incoming().status == 'PENDING' &&
+        incoming().keys().hasAll(['userIds', 'requesterId', 'recipientId', 'requesterName', 'recipientName', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userIds', 'requesterId', 'recipientId', 'requesterName', 'recipientName', 'status', 'createdAt', 'updatedAt']) &&
+        isValidFriendship(incoming());
+      allow update: if isValidId(friendshipId) && isSignedIn() &&
+        request.auth.uid in existing().userIds &&
+        incoming().userIds == existing().userIds &&
+        incoming().requesterId == existing().requesterId &&
+        incoming().recipientId == existing().recipientId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidFriendship(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (incoming().status == 'BLOCKED' || request.auth.uid == existing().recipientId);
+      allow delete: if isValidId(friendshipId) && isSignedIn() && (
+        request.auth.uid in existing().userIds
+      );
+    }
+
+    // --- ENGINE 3: PRIVATE GROUPS ---
+    match /groups/{groupId} {
+      allow get: if isValidId(groupId) && isSignedIn() && (
+        request.auth.uid in existing().memberIds || isAdmin()
+      );
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberIds || isAdmin());
+      allow create: if isValidId(groupId) && isSignedIn() &&
+        incoming().leaderId == request.auth.uid &&
+        incoming().keys().hasAll(['name', 'description', 'leaderId', 'memberIds', 'moderatorIds', 'privacy', 'inviteCode', 'sharedGoalTitle', 'sharedGoalTarget', 'sharedGoalProgress', 'sharedGoalUnit', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'description', 'leaderId', 'memberIds', 'moderatorIds', 'privacy', 'inviteCode', 'sharedGoalTitle', 'sharedGoalTarget', 'sharedGoalProgress', 'sharedGoalUnit', 'createdAt', 'updatedAt']) &&
+        isValidStudyGroup(incoming());
+      allow update: if isValidId(groupId) && isSignedIn() && isValidStudyGroup(incoming()) && (
+        (existing().leaderId == request.auth.uid &&
+          incoming().leaderId == existing().leaderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'memberIds', 'moderatorIds', 'privacy', 'sharedGoalTitle', 'sharedGoalTarget', 'sharedGoalProgress', 'sharedGoalUnit', 'updatedAt'])) ||
+        (request.auth.uid in existing().memberIds &&
+          incoming().leaderId == existing().leaderId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['sharedGoalProgress', 'updatedAt']))
+      );
+      allow delete: if isValidId(groupId) && isSignedIn() && (
+        existing().leaderId == request.auth.uid || isAdmin()
+      );
+    }
+
+    // --- ENGINE 3: COLLEGE COMMUNITIES ---
+    match /colleges/{collegeId} {
+      allow get: if isValidId(collegeId) && isSignedIn() && (existing().verified == true || isAdmin());
+      allow list: if isSignedIn() && (resource.data.verified == true || isAdmin());
+      allow create: if isValidId(collegeId) && isAdmin() &&
+        incoming().keys().hasAll(['name', 'city', 'verified', 'memberCount', 'departments', 'hostels', 'organiserUids', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['name', 'city', 'verified', 'memberCount', 'departments', 'hostels', 'organiserUids', 'createdAt', 'updatedAt']) &&
+        isValidCollegeCommunity(incoming());
+      allow update: if isValidId(collegeId) && isSignedIn() && isValidCollegeCommunity(incoming()) && (
+        isAdmin() ||
+        (existing().verified == true &&
+          incoming().verified == existing().verified &&
+          incoming().organiserUids == existing().organiserUids &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']))
+      );
+      allow delete: if isValidId(collegeId) && isAdmin();
+    }
+
+    // --- ENGINE 3: COMPETITIONS ---
+    match /competitions/{competitionId} {
+      allow get: if isValidId(competitionId) && isSignedIn() && (
+        existing().visibility == 'PUBLIC' || existing().organiserId == request.auth.uid || request.auth.uid in existing().participantUids || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.visibility == 'PUBLIC' ||
+        resource.data.organiserId == request.auth.uid ||
+        request.auth.uid in resource.data.participantUids ||
+        isAdmin()
+      );
+      allow create: if isValidId(competitionId) && isSignedIn() &&
+        incoming().organiserId == request.auth.uid &&
+        (incoming().scope in ['INDIVIDUAL', 'FRIENDS', 'GROUP'] || isVerifiedOrganiser() || isAdmin()) &&
+        incoming().keys().hasAll(['title', 'description', 'scope', 'visibility', 'organiserId', 'participantUids', 'rulesSummary', 'targetUnit', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['title', 'description', 'scope', 'visibility', 'collegeId', 'organiserId', 'participantUids', 'rulesSummary', 'targetUnit', 'status', 'winnerName', 'createdAt', 'updatedAt']) &&
+        isValidCompetition(incoming());
+      allow update: if isValidId(competitionId) && isSignedIn() && isValidCompetition(incoming()) && (
+        isAdmin() ||
+        (existing().organiserId == request.auth.uid &&
+          existing().status != 'COMPLETED' &&
+          incoming().organiserId == existing().organiserId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerName', 'participantUids', 'updatedAt'])) ||
+        (existing().visibility == 'PUBLIC' &&
+          existing().status != 'COMPLETED' &&
+          incoming().organiserId == existing().organiserId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['participantUids', 'updatedAt']))
+      );
+      allow delete: if isValidId(competitionId) && (
+        (isSignedIn() && existing().organiserId == request.auth.uid) || isAdmin()
+      );
+    }
+
+    // --- SUPPORTING: REPORTS & APPEALS ---
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && isSignedIn() && (existing().reporterId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.reporterId == request.auth.uid || isAdmin());
+      allow create: if isValidId(reportId) && isSignedIn() &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'OPEN' &&
+        incoming().keys().hasAll(['reporterId', 'targetType', 'targetId', 'reason', 'details', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['reporterId', 'targetType', 'targetId', 'reason', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt']) &&
+        isValidReport(incoming());
+      allow update: if isValidId(reportId) && isAdmin() &&
+        incoming().reporterId == existing().reporterId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidReport(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // --- SUPPORTING: COLLEGE ORGANISER VERIFICATION REQUESTS (Rule 5) ---
+    match /organiser_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId) && isSignedIn() &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'PENDING' &&
+        incoming().keys().hasAll(['userId', 'userName', 'collegeId', 'collegeName', 'roleReason', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'userName', 'collegeId', 'collegeName', 'roleReason', 'status', 'reviewedBy', 'createdAt', 'updatedAt']) &&
+        isValidOrganiserRequest(incoming());
+      allow update: if isValidId(requestId) && isAdmin() &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidOrganiserRequest(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // --- SUPPORTING: IMMUTABLE ADMINISTRATIVE AUDIT LOGS (ADM-13) ---
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() &&
+        incoming().actorId == request.auth.uid &&
+        incoming().keys().hasAll(['actorId', 'actorEmail', 'action', 'targetType', 'targetId', 'details', 'createdAt']) &&
+        incoming().keys().hasOnly(['actorId', 'actorEmail', 'action', 'targetType', 'targetId', 'details', 'createdAt']) &&
+        isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+  }
+}

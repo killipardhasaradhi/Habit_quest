@@ -1,0 +1,432 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public student profile, academic metadata, privacy settings, and Engine 4 progression summary (no PII).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "bio": { "type": "string" },
+        "avatarColorHex": { "type": "string" },
+        "avatarIcon": { "type": "string" },
+        "collegeName": { "type": "string" },
+        "department": { "type": "string" },
+        "hostel": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "goals": { "type": "array" },
+        "profileVisibility": { "type": "string", "enum": ["PUBLIC", "FRIENDS", "PRIVATE"] },
+        "leaderboardOptIn": { "type": "boolean" },
+        "xp": { "type": "integer" },
+        "level": { "type": "integer" },
+        "coins": { "type": "integer" },
+        "unlockedItems": { "type": "array" },
+        "role": { "type": "string", "enum": ["STUDENT", "ORGANISER", "ADMIN"] },
+        "verifiedCollegeId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "username", "profileVisibility", "leaderboardOptIn", "xp", "level", "coins", "role", "createdAt", "updatedAt"]
+    },
+    "PrivateAccountSettings": {
+      "title": "PrivateAccountSettings",
+      "description": "Owner-only PII, notification preferences, quiet hours, and AI recommendation privacy consent.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "aiRecommendationsEnabled": { "type": "boolean" },
+        "aiShareHabits": { "type": "boolean" },
+        "aiShareStats": { "type": "boolean" },
+        "habitRemindersEnabled": { "type": "boolean" },
+        "taskRemindersEnabled": { "type": "boolean" },
+        "socialNotificationsEnabled": { "type": "boolean" },
+        "quietHoursStart": { "type": "integer" },
+        "quietHoursEnd": { "type": "integer" },
+        "deactivated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "aiRecommendationsEnabled", "aiShareHabits", "aiShareStats", "habitRemindersEnabled", "taskRemindersEnabled", "socialNotificationsEnabled", "quietHoursStart", "quietHoursEnd", "deactivated", "createdAt", "updatedAt"]
+    },
+    "TaskItem": {
+      "title": "TaskItem",
+      "description": "One-time task tracked separately from recurring habits (Rule 1).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "notes": { "type": "string" },
+        "category": { "type": "string" },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+        "dueDateMillis": { "type": "integer" },
+        "completed": { "type": "boolean" },
+        "completedAtMillis": { "type": "integer" },
+        "subtasks": { "type": "array" },
+        "completedSubtasks": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "category", "priority", "dueDateMillis", "completed", "createdAt", "updatedAt"]
+    },
+    "HabitItem": {
+      "title": "HabitItem",
+      "description": "Recurring, measurable, or reduce-goal habit with explicit unit and privacy.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "scheduleType": { "type": "string", "enum": ["DAILY", "WEEKLY_DAYS", "FLEX_WEEKLY"] },
+        "scheduledDays": { "type": "array" },
+        "weeklyTargetCount": { "type": "integer" },
+        "targetValue": { "type": "integer" },
+        "minCompletionValue": { "type": "integer" },
+        "unit": { "type": "string" },
+        "reduceGoal": { "type": "boolean" },
+        "difficulty": { "type": "string", "enum": ["EASY", "MEDIUM", "HARD"] },
+        "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
+        "visibility": { "type": "string", "enum": ["PRIVATE", "FRIENDS", "PUBLIC"] },
+        "routineId": { "type": "string" },
+        "stackAfterHabitId": { "type": "string" },
+        "paused": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "currentStreak": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "startDateKey": { "type": "string" },
+        "endDateKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "category", "scheduleType", "weeklyTargetCount", "targetValue", "minCompletionValue", "unit", "reduceGoal", "difficulty", "priority", "visibility", "paused", "archived", "currentStreak", "bestStreak", "startDateKey", "createdAt", "updatedAt"]
+    },
+    "HabitRoutine": {
+      "title": "HabitRoutine",
+      "description": "Ordered group of habits performed sequentially without duplicate completions.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "orderedHabitIds": { "type": "array" },
+        "reminderTime": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "orderedHabitIds", "createdAt", "updatedAt"]
+    },
+    "HabitCheckIn": {
+      "title": "HabitCheckIn",
+      "description": "Idempotent daily check-in keyed by habitId_yyyyMMdd.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "habitId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "loggedValue": { "type": "integer" },
+        "targetValue": { "type": "integer" },
+        "status": { "type": "string", "enum": ["COMPLETED", "PARTIAL", "MISSED", "PENDING", "REST_DAY"] },
+        "sourceRoutineId": { "type": "string" },
+        "editCount": { "type": "integer" },
+        "lastEditNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "habitId", "dateKey", "loggedValue", "targetValue", "status", "editCount", "createdAt", "updatedAt"]
+    },
+    "XpLedgerEntry": {
+      "title": "XpLedgerEntry",
+      "description": "Deduplicated XP and virtual coin transaction record (Rule 4 & 13).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["CHECKIN", "TASK", "CHALLENGE", "STREAK", "QUEST", "REWARD_REDEEM"] },
+        "sourceId": { "type": "string" },
+        "description": { "type": "string" },
+        "xpDelta": { "type": "integer" },
+        "coinDelta": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sourceType", "sourceId", "description", "xpDelta", "coinDelta", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "In-app notification history entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "type": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "body", "type", "read", "createdAt"]
+    },
+    "RewardRedemption": {
+      "title": "RewardRedemption",
+      "description": "Virtual reward claim and fulfilment tracking record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "rewardId": { "type": "string" },
+        "rewardTitle": { "type": "string" },
+        "coinCost": { "type": "integer" },
+        "fulfilmentStatus": { "type": "string", "enum": ["UNLOCKED", "CLAIMED", "FULFILLED"] },
+        "virtualOnly": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "rewardId", "rewardTitle", "coinCost", "fulfilmentStatus", "virtualOnly", "createdAt", "updatedAt"]
+    },
+    "ChallengeMembership": {
+      "title": "ChallengeMembership",
+      "description": "Student participation and progress in a challenge.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "challengeId": { "type": "string" },
+        "challengeTitle": { "type": "string" },
+        "targetValue": { "type": "integer" },
+        "unit": { "type": "string" },
+        "currentProgress": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "COMPLETED", "LEFT"] },
+        "xpReward": { "type": "integer" },
+        "lastContributedDateKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "challengeId", "challengeTitle", "targetValue", "unit", "currentProgress", "status", "xpReward", "createdAt", "updatedAt"]
+    },
+    "Challenge": {
+      "title": "Challenge",
+      "description": "Platform, student-created, or official college challenge.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "creatorRole": { "type": "string", "enum": ["PLATFORM", "STUDENT", "ORGANISER", "ADMIN"] },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "targetValue": { "type": "integer" },
+        "unit": { "type": "string" },
+        "durationDays": { "type": "integer" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"] },
+        "verificationMode": { "type": "string", "enum": ["SELF", "FRIEND", "EVIDENCE", "ORGANISER"] },
+        "rulesSummary": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "participantLimit": { "type": "integer" },
+        "participantCount": { "type": "integer" },
+        "collegeId": { "type": "string" },
+        "xpReward": { "type": "integer" },
+        "coinReward": { "type": "integer" },
+        "officialCollege": { "type": "boolean" },
+        "moderationStatus": { "type": "string", "enum": ["APPROVED", "PENDING", "FLAGGED", "REMOVED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "creatorName", "creatorRole", "title", "description", "category", "targetValue", "unit", "durationDays", "visibility", "verificationMode", "rulesSummary", "inviteCode", "participantLimit", "participantCount", "xpReward", "coinReward", "officialCollege", "moderationStatus", "createdAt", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Mutual friend connection or request between two students.",
+      "type": "object",
+      "properties": {
+        "userIds": { "type": "array" },
+        "requesterId": { "type": "string" },
+        "recipientId": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "BLOCKED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userIds", "requesterId", "recipientId", "requesterName", "recipientName", "status", "createdAt", "updatedAt"]
+    },
+    "StudyGroup": {
+      "title": "StudyGroup",
+      "description": "Private accountability group with leader, members, and shared collaboration goal.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "leaderId": { "type": "string" },
+        "memberIds": { "type": "array" },
+        "moderatorIds": { "type": "array" },
+        "privacy": { "type": "string", "enum": ["PRIVATE", "INVITE_ONLY"] },
+        "inviteCode": { "type": "string" },
+        "sharedGoalTitle": { "type": "string" },
+        "sharedGoalTarget": { "type": "integer" },
+        "sharedGoalProgress": { "type": "integer" },
+        "sharedGoalUnit": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "description", "leaderId", "memberIds", "moderatorIds", "privacy", "inviteCode", "sharedGoalTitle", "sharedGoalTarget", "sharedGoalProgress", "sharedGoalUnit", "createdAt", "updatedAt"]
+    },
+    "CollegeCommunity": {
+      "title": "CollegeCommunity",
+      "description": "Verified college community with departments, hostels, and authorised organisers.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "city": { "type": "string" },
+        "verified": { "type": "boolean" },
+        "memberCount": { "type": "integer" },
+        "departments": { "type": "array" },
+        "hostels": { "type": "array" },
+        "organiserUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "city", "verified", "memberCount", "departments", "hostels", "organiserUids", "createdAt", "updatedAt"]
+    },
+    "Competition": {
+      "title": "Competition",
+      "description": "Individual, friend, group, hostel, department, or college competition.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "scope": { "type": "string", "enum": ["INDIVIDUAL", "FRIENDS", "GROUP", "HOSTEL", "DEPARTMENT", "COLLEGE"] },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"] },
+        "collegeId": { "type": "string" },
+        "organiserId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "rulesSummary": { "type": "string" },
+        "targetUnit": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "ACTIVE", "COMPLETED"] },
+        "winnerName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "description", "scope", "visibility", "organiserId", "participantUids", "rulesSummary", "targetUnit", "status", "createdAt", "updatedAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "User report or appeal against moderation/verification decision.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["CHALLENGE", "USER", "GROUP", "APPEAL"] },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "REVIEWED", "RESOLVED", "DISMISSED"] },
+        "adminNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "details", "status", "createdAt", "updatedAt"]
+    },
+    "OrganiserRequest": {
+      "title": "OrganiserRequest",
+      "description": "Student application to become an authorised college organiser (Rule 5).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "collegeId": { "type": "string" },
+        "collegeName": { "type": "string" },
+        "roleReason": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "reviewedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "collegeId", "collegeName", "roleReason", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit trail (ADM-13).",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorEmail", "action", "targetType", "targetId", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public/visibility-controlled student profile and progression."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateAccountSettings" },
+      "description": "Private PII, notification preferences, and AI privacy consent."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskItem" },
+      "description": "User-scoped one-time tasks."
+    },
+    "/users/{userId}/habits/{habitId}": {
+      "schema": { "$ref": "#/entities/HabitItem" },
+      "description": "User-scoped personal habits."
+    },
+    "/users/{userId}/routines/{routineId}": {
+      "schema": { "$ref": "#/entities/HabitRoutine" },
+      "description": "User-scoped ordered habit routines."
+    },
+    "/users/{userId}/checkins/{checkinId}": {
+      "schema": { "$ref": "#/entities/HabitCheckIn" },
+      "description": "User-scoped idempotent daily habit check-ins."
+    },
+    "/users/{userId}/xp_ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/XpLedgerEntry" },
+      "description": "User-scoped deduplicated XP & coin ledger."
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User-scoped notification history."
+    },
+    "/users/{userId}/redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/RewardRedemption" },
+      "description": "User-scoped reward redemptions."
+    },
+    "/users/{userId}/challenge_memberships/{challengeId}": {
+      "schema": { "$ref": "#/entities/ChallengeMembership" },
+      "description": "User-scoped challenge participations."
+    },
+    "/challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/Challenge" },
+      "description": "Platform, student, and official college challenges."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Friend connections and requests."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/StudyGroup" },
+      "description": "Private accountability groups."
+    },
+    "/colleges/{collegeId}": {
+      "schema": { "$ref": "#/entities/CollegeCommunity" },
+      "description": "Verified college communities."
+    },
+    "/competitions/{competitionId}": {
+      "schema": { "$ref": "#/entities/Competition" },
+      "description": "Campus & friend competitions."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Moderation reports and appeals."
+    },
+    "/organiser_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/OrganiserRequest" },
+      "description": "College organiser verification requests."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable admin audit log."
+    }
+  }
+}
