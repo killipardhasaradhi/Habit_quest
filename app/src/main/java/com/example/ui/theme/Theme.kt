@@ -15,18 +15,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 private val HabitQuestLightScheme = lightColorScheme(
-    primary = TealPrimary,
+    primary = BrandGreenDark,
     onPrimary = Color.White,
-    primaryContainer = TealContainer,
-    onPrimaryContainer = OnTealContainer,
-    secondary = IndigoSecondary,
+    primaryContainer = Color(0xFFDCFCE7),
+    onPrimaryContainer = Color(0xFF052E16),
+    secondary = GoldLightText,
     onSecondary = Color.White,
-    secondaryContainer = IndigoContainer,
-    onSecondaryContainer = OnIndigoContainer,
-    tertiary = CoralTertiary,
+    secondaryContainer = GoldLightContainer,
+    onSecondaryContainer = GoldLightText,
+    tertiary = BrandGreenDark,
     onTertiary = Color.White,
-    tertiaryContainer = CoralContainer,
-    onTertiaryContainer = OnCoralContainer,
+    tertiaryContainer = Color(0xFFDCFCE7),
+    onTertiaryContainer = Color(0xFF052E16),
     background = LightBackground,
     onBackground = LightOnSurface,
     surface = LightSurface,
@@ -34,24 +34,26 @@ private val HabitQuestLightScheme = lightColorScheme(
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightOnSurfaceVariant,
     outline = LightOutline,
-    error = RoseAlert,
+    outlineVariant = LightOutline,
+    error = RedAlert,
     onError = Color.White,
-    errorContainer = RoseSoft
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 private val HabitQuestDarkScheme = darkColorScheme(
-    primary = TealLight,
-    onPrimary = Color(0xFF042F2E),
-    primaryContainer = Color(0xFF115E59),
-    onPrimaryContainer = TealContainer,
-    secondary = IndigoLight,
-    onSecondary = Color(0xFF1E1B4B),
-    secondaryContainer = Color(0xFF3730A3),
-    onSecondaryContainer = IndigoContainer,
-    tertiary = CoralLight,
-    onTertiary = Color(0xFF431407),
-    tertiaryContainer = Color(0xFF9A3412),
-    onTertiaryContainer = CoralContainer,
+    primary = BrandGreen,
+    onPrimary = Color(0xFF052E16),
+    primaryContainer = BrandGreenSoft,
+    onPrimaryContainer = BrandGreen,
+    secondary = GoldAccent,
+    onSecondary = Color(0xFF271C02),
+    secondaryContainer = GoldSoft,
+    onSecondaryContainer = GoldAccent,
+    tertiary = BrandGreen,
+    onTertiary = Color(0xFF052E16),
+    tertiaryContainer = BrandGreenSoft,
+    onTertiaryContainer = BrandGreen,
     background = DarkBackground,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
@@ -59,16 +61,25 @@ private val HabitQuestDarkScheme = darkColorScheme(
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkOnSurfaceVariant,
     outline = DarkOutline,
-    error = Color(0xFFFB7185),
-    onError = Color(0xFF4C0519)
+    outlineVariant = DarkOutline,
+    error = RedAlert,
+    onError = Color.White,
+    errorContainer = RedSoft,
+    onErrorContainer = Color(0xFFFCA5A5)
 )
+
+// Unified Swiss-Grid Radius System: 12.dp for buttons/inputs/chips, 16.dp for all cards
+val CardRadius = 16.dp
+val ControlRadius = 12.dp
+val CardShape = RoundedCornerShape(CardRadius)
+val ControlShape = RoundedCornerShape(ControlRadius)
 
 val HabitQuestShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = ControlShape,
+    medium = CardShape,
+    large = CardShape,
+    extraLarge = CardShape
 )
 
 @Composable

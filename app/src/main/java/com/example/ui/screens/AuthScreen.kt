@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,20 +16,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Login
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.Shield
+import com.example.ui.icons.automirrored.filled.Login
+import com.example.ui.icons.filled.Bolt
+import com.example.ui.icons.filled.EmojiEvents
+import com.example.ui.icons.filled.NotificationsActive
+import com.example.ui.icons.filled.Repeat
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,20 +41,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.core.attemptAutoSignIn
 import com.example.core.onGoogleSignInClicked
-import com.example.ui.theme.NavyDeep
-import com.example.ui.theme.NavySurface
-import com.example.ui.theme.TealLight
-import com.example.ui.theme.TealPrimary
+import com.example.ui.theme.BrandGreen
+import com.example.ui.theme.BrandGreenSoft
+import com.example.ui.theme.CardShape
+import com.example.ui.theme.ControlShape
+import com.example.ui.theme.DarkBackground
+import com.example.ui.theme.DarkOnSurface
+import com.example.ui.theme.DarkOnSurfaceVariant
+import com.example.ui.theme.DarkOutline
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.GoldSoft
 
 @Composable
 fun AuthScreen(
@@ -82,79 +88,81 @@ fun AuthScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(NavyDeep, NavySurface, Color(0xFF0A2A3B))
-                )
-            )
-            .systemBarsPadding(),
+            .background(DarkBackground),
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 520.dp)
+                .systemBarsPadding()
+                .widthIn(max = 480.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = 20.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(top = 24.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(68.dp)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(TealPrimary.copy(alpha = 0.25f)),
+                        .background(BrandGreenSoft)
+                        .border(1.dp, DarkOutline, RoundedCornerShape(20.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = "HabitQuest Crest",
-                        tint = TealLight,
-                        modifier = Modifier.size(40.dp)
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = "HabitQuest",
+                        tint = BrandGreen,
+                        modifier = Modifier.size(34.dp)
                     )
                 }
+
                 Text(
                     text = "HabitQuest",
-                    style = MaterialTheme.typography.displayLarge,
-                    color = Color.White
+                    style = MaterialTheme.typography.displayLarge.copy(letterSpacing = (-0.8).sp),
+                    fontWeight = FontWeight.Bold,
+                    color = DarkOnSurface
                 )
+
                 Text(
-                    text = "Student Habit, Task & Campus Challenge Platform",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White.copy(alpha = 0.82f)
-                )
-            }
-
-            Spacer(Modifier.height(20.dp))
-
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AuthFeatureRow(
-                    icon = Icons.Default.CheckCircle,
-                    title = "Separate Tasks & Habits",
-                    subtitle = "Deadlines stay distinct from recurring streaks and rest days."
-                )
-                AuthFeatureRow(
-                    icon = Icons.Default.Repeat,
-                    title = "Measurable Targets & Routines",
-                    subtitle = "Explicit units (minutes, pages, questions) with ordered steps."
-                )
-                AuthFeatureRow(
-                    icon = Icons.Default.EmojiEvents,
-                    title = "Fair Single-XP Progression",
-                    subtitle = "One activity awards XP once, even across challenges."
-                )
-                AuthFeatureRow(
-                    icon = Icons.Default.Groups,
-                    title = "Friends, Private Groups & Campus",
-                    subtitle = "Privacy-by-default sharing and verified college communities."
+                    text = "Daily habits, tasks, and challenges.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = DarkOnSurfaceVariant
                 )
             }
 
             Spacer(Modifier.height(24.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AuthFeatureRow(
+                    icon = Icons.Default.Repeat,
+                    tint = BrandGreen,
+                    iconBg = BrandGreenSoft,
+                    title = "Habits & Tasks",
+                    subtitle = "Daily check-ins and time windows"
+                )
+                AuthFeatureRow(
+                    icon = Icons.Default.NotificationsActive,
+                    tint = BrandGreen,
+                    iconBg = BrandGreenSoft,
+                    title = "Reminders",
+                    subtitle = "Scheduled alerts and quiet hours"
+                )
+                AuthFeatureRow(
+                    icon = Icons.Default.EmojiEvents,
+                    tint = GoldAccent,
+                    iconBg = GoldSoft,
+                    title = "Groups & Challenges",
+                    subtitle = "Track streaks with friends"
+                )
+            }
+
+            Spacer(Modifier.height(28.dp))
 
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -165,7 +173,7 @@ fun AuthScreen(
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                        shape = MaterialTheme.shapes.small,
+                        shape = ControlShape,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -199,24 +207,24 @@ fun AuthScreen(
                     },
                     enabled = !isLoading,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = TealPrimary,
-                        contentColor = Color.White
+                        containerColor = BrandGreen,
+                        contentColor = Color(0xFF052E16)
                     ),
-                    shape = MaterialTheme.shapes.medium,
+                    shape = ControlShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .height(48.dp)
                         .testTag("google_sign_in_button")
                 ) {
                     if (isLoading) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = Color.White,
+                            modifier = Modifier.size(20.dp),
+                            color = Color(0xFF052E16),
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null)
-                        Spacer(Modifier.size(10.dp))
+                        Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
                         Text(
                             text = "Continue with Google",
                             style = MaterialTheme.typography.titleMedium,
@@ -224,12 +232,6 @@ fun AuthScreen(
                         )
                     }
                 }
-
-                Text(
-                    text = "Synced securely across your student account. Personal habits stay private by default.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.68f)
-                )
             }
         }
     }
@@ -238,31 +240,48 @@ fun AuthScreen(
 @Composable
 private fun AuthFeatureRow(
     icon: ImageVector,
+    tint: Color,
+    iconBg: Color,
     title: String,
     subtitle: String
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.08f)),
-        shape = MaterialTheme.shapes.medium,
+    Surface(
+        color = DarkSurface,
+        border = BorderStroke(1.dp, DarkOutline),
+        shape = CardShape,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(CircleShape)
-                    .background(TealPrimary.copy(alpha = 0.22f)),
+                    .clip(ControlShape)
+                    .background(iconBg)
+                    .border(1.dp, DarkOutline, ControlShape),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = TealLight, modifier = Modifier.size(20.dp))
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = Color.White)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.74f))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = DarkOnSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DarkOnSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

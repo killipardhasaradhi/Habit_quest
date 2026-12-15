@@ -170,21 +170,26 @@ class Engine4GamificationRepository(
                 )
             ).await()
 
-            val newXp = currentProfile.xp + xpToAward
+            val userRef = db.collection("users").document(uid)
+            val freshSnap = runCatching { userRef.get().await() }.getOrNull()
+            val baseXp = (freshSnap?.getLong("xp") ?: currentProfile.xp).coerceAtLeast(currentProfile.xp)
+            val baseLevel = (freshSnap?.getLong("level") ?: currentProfile.level).coerceAtLeast(currentProfile.level)
+            val baseCoins = (freshSnap?.getLong("coins") ?: currentProfile.coins).coerceAtLeast(currentProfile.coins)
+
+            val newXp = baseXp + xpToAward
             val newLevel = PlatformCatalogs.levelForXp(newXp)
-            val newCoins = currentProfile.coins + coinsToAward
+            val newCoins = baseCoins + coinsToAward
 
-            db.collection("users").document(uid)
-                .update(
-                    mapOf(
-                        "xp" to newXp,
-                        "level" to newLevel,
-                        "coins" to newCoins,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            userRef.update(
+                mapOf(
+                    "xp" to newXp,
+                    "level" to newLevel,
+                    "coins" to newCoins,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
 
-            if (newLevel > currentProfile.level) {
+            if (newLevel > baseLevel) {
                 addNotification(
                     title = "Level Up! Level $newLevel",
                     body = "You reached Level $newLevel with $newXp XP.",
@@ -216,11 +221,16 @@ class Engine4GamificationRepository(
         val path = "users/${auth.currentUser?.uid ?: "unauth"}/redemptions"
         return try {
             val uid = requireUserId()
-            require(profile.coins >= reward.coinCost) { "Not enough virtual coins (${reward.coinCost} needed)." }
-            require(!profile.unlockedItems.contains(reward.id)) { "Item already unlocked." }
+            val userRef = db.collection("users").document(uid)
+            val freshSnap = runCatching { userRef.get().await() }.getOrNull()
+            val baseCoins = freshSnap?.getLong("coins") ?: profile.coins
+            val remoteUnlocked = (freshSnap?.get("unlockedItems") as? List<*>)
+                ?.filterIsInstance<String>()
+                ?: profile.unlockedItems
+            require(baseCoins >= reward.coinCost) { "Not enough virtual coins (${reward.coinCost} needed)." }
+            require(!remoteUnlocked.contains(reward.id)) { "Item already unlocked." }
 
-            val redemptionRef = db.collection("users").document(uid)
-                .collection("redemptions").document(reward.id)
+            val redemptionRef = userRef.collection("redemptions").document(reward.id)
             redemptionRef.set(
                 mapOf(
                     "userId" to uid,
@@ -234,15 +244,14 @@ class Engine4GamificationRepository(
                 )
             ).await()
 
-            val updatedUnlocked = (profile.unlockedItems + reward.id).distinct().take(50)
-            db.collection("users").document(uid)
-                .update(
-                    mapOf(
-                        "coins" to (profile.coins - reward.coinCost).coerceAtLeast(0L),
-                        "unlockedItems" to updatedUnlocked,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            val updatedUnlocked = (remoteUnlocked + reward.id).distinct().take(50)
+            userRef.update(
+                mapOf(
+                    "coins" to (baseCoins - reward.coinCost).coerceAtLeast(0L),
+                    "unlockedItems" to updatedUnlocked,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
 
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -389,12 +398,47 @@ class Engine4GamificationRepository(
 
     suspend fun loadAuditLogs(): Result<List<AuditLog>> = try {
         requireUserId()
-        val snap = db.collection("audit_logs").limit(30).get().await()
-        Result.success(snap.toObjects(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+        val snap = db.collection("audit_logs").limit(40).get().await()
+        Result.success(
+            snap.toObjects(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        )
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         handleFirestoreError(e, OperationType.LIST, "audit_logs")
         Result.failure(e)
+    }
+
+    suspend fun adminUpdateUserRole(targetUser: UserProfile, newRole: String): Result<Unit> {
+        val path = "users/${targetUser.userId}"
+        return try {
+            val adminUid = requireUserId()
+            val adminEmail = auth.currentUser?.email ?: "admin"
+            db.collection("users").document(targetUser.userId)
+                .update(
+                    mapOf(
+                        "role" to newRole,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            db.collection("audit_logs").document().set(
+                mapOf(
+                    "actorId" to adminUid,
+                    "actorEmail" to adminEmail,
+                    "action" to "USER_ROLE_$newRole",
+                    "targetType" to "USER",
+                    "targetId" to targetUser.userId,
+                    "details" to "Updated @${targetUser.username} role to $newRole",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 }

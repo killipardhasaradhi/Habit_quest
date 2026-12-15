@@ -34,82 +34,96 @@ fun buildAppTypography(scaleFactor: Float = 1f): Typography {
         displayLarge = TextStyle(
             fontFamily = OutfitFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 36f.scaled(),
-            lineHeight = 42f.scaled(),
-            letterSpacing = (-0.5).sp
+            fontSize = 34f.scaled(),
+            lineHeight = 40f.scaled(),
+            letterSpacing = (-0.5).sp,
+            fontFeatureSettings = "tnum"
         ),
         headlineLarge = TextStyle(
             fontFamily = OutfitFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 26f.scaled(),
-            lineHeight = 32f.scaled(),
-            letterSpacing = (-0.25).sp
+            fontSize = 24f.scaled(),
+            lineHeight = 30f.scaled(),
+            letterSpacing = (-0.25).sp,
+            fontFeatureSettings = "tnum"
         ),
         headlineMedium = TextStyle(
             fontFamily = OutfitFontFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 22f.scaled(),
-            lineHeight = 28f.scaled()
+            fontWeight = FontWeight.Bold,
+            fontSize = 21f.scaled(),
+            lineHeight = 26f.scaled(),
+            letterSpacing = (-0.2).sp,
+            fontFeatureSettings = "tnum"
         ),
         headlineSmall = TextStyle(
             fontFamily = OutfitFontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 18f.scaled(),
-            lineHeight = 24f.scaled()
+            lineHeight = 24f.scaled(),
+            fontFeatureSettings = "tnum"
         ),
         titleLarge = TextStyle(
             fontFamily = OutfitFontFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 18f.scaled(),
-            lineHeight = 24f.scaled()
+            fontWeight = FontWeight.Bold,
+            fontSize = 17f.scaled(),
+            lineHeight = 22f.scaled(),
+            fontFeatureSettings = "tnum"
         ),
         titleMedium = TextStyle(
             fontFamily = PlusJakartaFontFamily,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 16f.scaled(),
-            lineHeight = 22f.scaled()
+            fontSize = 15f.scaled(),
+            lineHeight = 20f.scaled(),
+            fontFeatureSettings = "tnum"
         ),
         titleSmall = TextStyle(
             fontFamily = PlusJakartaFontFamily,
             fontWeight = FontWeight.SemiBold,
             fontSize = 14f.scaled(),
-            lineHeight = 20f.scaled()
+            lineHeight = 19f.scaled(),
+            fontFeatureSettings = "tnum"
         ),
         bodyLarge = TextStyle(
             fontFamily = PlusJakartaFontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 15f.scaled(),
-            lineHeight = 22f.scaled()
+            lineHeight = 21f.scaled(),
+            fontFeatureSettings = "tnum"
         ),
         bodyMedium = TextStyle(
             fontFamily = PlusJakartaFontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 14f.scaled(),
-            lineHeight = 20f.scaled()
+            lineHeight = 19f.scaled(),
+            fontFeatureSettings = "tnum"
         ),
         bodySmall = TextStyle(
             fontFamily = PlusJakartaFontFamily,
             fontWeight = FontWeight.Normal,
             fontSize = 12f.scaled(),
-            lineHeight = 16f.scaled()
+            lineHeight = 16f.scaled(),
+            fontFeatureSettings = "tnum"
         ),
         labelLarge = TextStyle(
             fontFamily = PlusJakartaFontFamily,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 14f.scaled(),
-            lineHeight = 20f.scaled()
+            fontSize = 13f.scaled(),
+            lineHeight = 18f.scaled(),
+            fontFeatureSettings = "tnum"
         ),
         labelMedium = TextStyle(
             fontFamily = PlusJakartaFontFamily,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.SemiBold,
             fontSize = 12f.scaled(),
-            lineHeight = 16f.scaled()
+            lineHeight = 16f.scaled(),
+            fontFeatureSettings = "tnum"
         ),
         labelSmall = TextStyle(
             fontFamily = JetBrainsMonoFontFamily,
             fontWeight = FontWeight.Medium,
             fontSize = 11f.scaled(),
-            lineHeight = 14f.scaled()
+            lineHeight = 14f.scaled(),
+            fontFeatureSettings = "tnum"
         )
     )
 }

@@ -11,6 +11,7 @@
         "bio": { "type": "string" },
         "avatarColorHex": { "type": "string" },
         "avatarIcon": { "type": "string" },
+        "avatarPhotoBase64": { "type": "string" },
         "collegeName": { "type": "string" },
         "department": { "type": "string" },
         "hostel": { "type": "string" },
@@ -61,7 +62,10 @@
         "category": { "type": "string" },
         "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
         "dueDateMillis": { "type": "integer" },
+        "startMinuteOfDay": { "type": "integer" },
+        "endMinuteOfDay": { "type": "integer" },
         "completed": { "type": "boolean" },
+        "missed": { "type": "boolean" },
         "completedAtMillis": { "type": "integer" },
         "subtasks": { "type": "array" },
         "completedSubtasks": { "type": "array" },
@@ -89,7 +93,12 @@
         "difficulty": { "type": "string", "enum": ["EASY", "MEDIUM", "HARD"] },
         "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
         "visibility": { "type": "string", "enum": ["PRIVATE", "FRIENDS", "PUBLIC"] },
-        "routineId": { "type": "string" },
+        "startMinuteOfDay": { "type": "integer" },
+        "endMinuteOfDay": { "type": "integer" },
+        "habitType": { "type": "string", "enum": ["YES_NO", "MEASURABLE"] },
+        "anytimeToday": { "type": "boolean" },
+        "colorHex": { "type": "string" },
+        "promptQuestion": { "type": "string" },
         "stackAfterHabitId": { "type": "string" },
         "paused": { "type": "boolean" },
         "archived": { "type": "boolean" },
@@ -102,21 +111,6 @@
       },
       "required": ["userId", "title", "category", "scheduleType", "weeklyTargetCount", "targetValue", "minCompletionValue", "unit", "reduceGoal", "difficulty", "priority", "visibility", "paused", "archived", "currentStreak", "bestStreak", "startDateKey", "createdAt", "updatedAt"]
     },
-    "HabitRoutine": {
-      "title": "HabitRoutine",
-      "description": "Ordered group of habits performed sequentially without duplicate completions.",
-      "type": "object",
-      "properties": {
-        "userId": { "type": "string" },
-        "title": { "type": "string" },
-        "description": { "type": "string" },
-        "orderedHabitIds": { "type": "array" },
-        "reminderTime": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["userId", "title", "orderedHabitIds", "createdAt", "updatedAt"]
-    },
     "HabitCheckIn": {
       "title": "HabitCheckIn",
       "description": "Idempotent daily check-in keyed by habitId_yyyyMMdd.",
@@ -128,7 +122,6 @@
         "loggedValue": { "type": "integer" },
         "targetValue": { "type": "integer" },
         "status": { "type": "string", "enum": ["COMPLETED", "PARTIAL", "MISSED", "PENDING", "REST_DAY"] },
-        "sourceRoutineId": { "type": "string" },
         "editCount": { "type": "integer" },
         "lastEditNote": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -255,6 +248,7 @@
         "description": { "type": "string" },
         "leaderId": { "type": "string" },
         "memberIds": { "type": "array" },
+        "memberNames": { "type": "object" },
         "moderatorIds": { "type": "array" },
         "privacy": { "type": "string", "enum": ["PRIVATE", "INVITE_ONLY"] },
         "inviteCode": { "type": "string" },
@@ -266,6 +260,46 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "description", "leaderId", "memberIds", "moderatorIds", "privacy", "inviteCode", "sharedGoalTitle", "sharedGoalTarget", "sharedGoalProgress", "sharedGoalUnit", "createdAt", "updatedAt"]
+    },
+    "GroupChallenge": {
+      "title": "GroupChallenge",
+      "description": "Challenge shared inside a WhatsApp-style Challenge Group where all members see each other's progress and only the group creator can delete challenges.",
+      "type": "object",
+      "properties": {
+        "groupId": { "type": "string" },
+        "groupLeaderId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "targetValue": { "type": "integer" },
+        "unit": { "type": "string" },
+        "memberIds": { "type": "array" },
+        "progressByUser": { "type": "object" },
+        "memberNames": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["groupId", "groupLeaderId", "creatorId", "creatorName", "title", "targetValue", "unit", "memberIds", "progressByUser", "memberNames", "createdAt", "updatedAt"]
+    },
+    "CampusVerificationRequest": {
+      "title": "CampusVerificationRequest",
+      "description": "Student/organiser request to verify and list a college campus community.",
+      "type": "object",
+      "properties": {
+        "requesterId": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "collegeName": { "type": "string" },
+        "city": { "type": "string" },
+        "departments": { "type": "array" },
+        "hostels": { "type": "array" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "reviewedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requesterId", "requesterName", "collegeName", "city", "departments", "hostels", "reason", "status", "createdAt", "updatedAt"]
     },
     "CollegeCommunity": {
       "title": "CollegeCommunity",
@@ -311,7 +345,7 @@
       "type": "object",
       "properties": {
         "reporterId": { "type": "string" },
-        "targetType": { "type": "string", "enum": ["CHALLENGE", "USER", "GROUP", "APPEAL"] },
+        "targetType": { "type": "string", "enum": ["ISSUE", "BUG", "FEATURE", "CHALLENGE", "USER", "GROUP", "APPEAL"] },
         "targetId": { "type": "string" },
         "reason": { "type": "string" },
         "details": { "type": "string" },
@@ -372,10 +406,6 @@
       "schema": { "$ref": "#/entities/HabitItem" },
       "description": "User-scoped personal habits."
     },
-    "/users/{userId}/routines/{routineId}": {
-      "schema": { "$ref": "#/entities/HabitRoutine" },
-      "description": "User-scoped ordered habit routines."
-    },
     "/users/{userId}/checkins/{checkinId}": {
       "schema": { "$ref": "#/entities/HabitCheckIn" },
       "description": "User-scoped idempotent daily habit check-ins."
@@ -406,11 +436,19 @@
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/StudyGroup" },
-      "description": "Private accountability groups."
+      "description": "Private WhatsApp-style challenge groups."
+    },
+    "/groups/{groupId}/challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/GroupChallenge" },
+      "description": "Challenges posted inside a group."
     },
     "/colleges/{collegeId}": {
       "schema": { "$ref": "#/entities/CollegeCommunity" },
-      "description": "Verified college communities."
+      "description": "Admin-verified college communities."
+    },
+    "/campus_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/CampusVerificationRequest" },
+      "description": "Pending campus verification requests reviewed by Admin."
     },
     "/competitions/{competitionId}": {
       "schema": { "$ref": "#/entities/Competition" },

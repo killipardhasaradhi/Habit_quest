@@ -28,6 +28,13 @@ class Engine1IdentityRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
+    companion object {
+        val ADMIN_EMAILS = setOf(
+            "pardhukilli273@gmail.com",
+            "pardhasaradhikilli273@gmail.com"
+        )
+    }
+
     private fun requireUserId(): String =
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google.")
@@ -84,6 +91,8 @@ class Engine1IdentityRepository(
         val uid = firebaseUser.uid
         val profilePath = "users/$uid"
         return try {
+            val email = firebaseUser.email?.trim()?.lowercase().orEmpty()
+            val isAdminAccount = email in ADMIN_EMAILS && firebaseUser.isEmailVerified
             val profileRef = db.collection("users").document(uid)
             val snap = profileRef.get().await()
             if (!snap.exists()) {
@@ -101,6 +110,7 @@ class Engine1IdentityRepository(
                     "bio" to "Building daily consistency on HabitQuest",
                     "avatarColorHex" to "#0D9488",
                     "avatarIcon" to "shield",
+                    "avatarPhotoBase64" to "",
                     "collegeName" to "",
                     "department" to "",
                     "hostel" to "",
@@ -112,12 +122,19 @@ class Engine1IdentityRepository(
                     "level" to 1L,
                     "coins" to 0L,
                     "unlockedItems" to emptyList<String>(),
-                    "role" to UserRole.STUDENT.name,
+                    "role" to if (isAdminAccount) UserRole.ADMIN.name else UserRole.STUDENT.name,
                     "verifiedCollegeId" to "",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 profileRef.set(profileMap).await()
+            } else if (isAdminAccount && snap.getString("role") != UserRole.ADMIN.name) {
+                profileRef.update(
+                    mapOf(
+                        "role" to UserRole.ADMIN.name,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
             }
 
             val privateRef = profileRef.collection("private").document("account")
@@ -191,6 +208,43 @@ class Engine1IdentityRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAvatarPhoto(photoBase64: String): Result<Unit> {
+        val uid = auth.currentUser?.uid
+        val path = "users/${uid ?: "unauthenticated"}"
+        return try {
+            val currentUid = requireUserId()
+            require(photoBase64.length <= 135_000) { "Photo exceeds maximum avatar size." }
+            db.collection("users").document(currentUid).update(
+                mapOf(
+                    "avatarPhotoBase64" to photoBase64,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadAllUsersForAdmin(): Result<List<UserProfile>> {
+        val path = "users"
+        return try {
+            requireUserId()
+            val snap = db.collection("users").limit(80).get().await()
+            val users = snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedByDescending { it.xp }
+            Result.success(users)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
             Result.failure(e)
         }
     }
@@ -360,5 +414,150 @@ class Engine1IdentityRepository(
         throw e
     } catch (e: Exception) {
         Result.failure(e)
+    }
+
+    suspend fun purgeUserAccountData(uid: String): Result<Unit> {
+        val rootPath = "users/$uid"
+        return try {
+            val activeUid = requireUserId()
+            require(activeUid == uid) { "Account mismatch during deletion." }
+            val userRef = db.collection("users").document(uid)
+
+            // Step 1: Mark private account deactivated so owner-delete rules unlock xp_ledger & redemptions
+            val privateRef = userRef.collection("private").document("account")
+            val privateSnap = runCatching { privateRef.get().await() }.getOrNull()
+            if (privateSnap != null && privateSnap.exists()) {
+                privateRef.update(
+                    mapOf(
+                        "deactivated" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            // Step 2: Clean up owned challenges + invites
+            runCatching {
+                val myChallenges = db.collection("challenges")
+                    .whereEqualTo("creatorId", uid)
+                    .get().await()
+                for (doc in myChallenges.documents) {
+                    val code = doc.getString("inviteCode").orEmpty().trim().uppercase()
+                    if (code.length >= 4) {
+                        runCatching { db.collection("challenge_invites").document(code).delete().await() }
+                    }
+                    runCatching { doc.reference.delete().await() }
+                }
+            }
+
+            // Step 3: Clean up friendships involving this user
+            runCatching {
+                val friendships = db.collection("friendships")
+                    .whereArrayContains("userIds", uid)
+                    .get().await()
+                for (doc in friendships.documents) {
+                    runCatching { doc.reference.delete().await() }
+                }
+            }
+
+            // Step 4: Clean up groups led by user or remove user from joined groups
+            runCatching {
+                val myGroups = db.collection("groups")
+                    .whereArrayContains("memberIds", uid)
+                    .get().await()
+                for (doc in myGroups.documents) {
+                    val leaderId = doc.getString("leaderId").orEmpty()
+                    if (leaderId == uid) {
+                        val subChallenges = runCatching { doc.reference.collection("challenges").get().await() }.getOrNull()
+                        subChallenges?.documents?.forEach { sub ->
+                            runCatching { sub.reference.delete().await() }
+                        }
+                        val code = doc.getString("inviteCode").orEmpty().trim().uppercase()
+                        if (code.length >= 4) {
+                            runCatching { db.collection("group_invites").document(code).delete().await() }
+                        }
+                        runCatching { doc.reference.delete().await() }
+                    } else {
+                        val members = (doc.get("memberIds") as? List<*>)
+                            ?.mapNotNull { it as? String }
+                            ?.filter { it != uid }
+                            ?: emptyList()
+                        val namesMap = (doc.get("memberNames") as? Map<*, *>)
+                            ?.entries
+                            ?.mapNotNull { (k, v) ->
+                                val ks = k as? String
+                                val vs = v as? String
+                                if (ks != null && vs != null && ks != uid) ks to vs else null
+                            }
+                            ?.toMap()
+                            ?: emptyMap()
+                        if (members.isNotEmpty()) {
+                            runCatching {
+                                doc.reference.update(
+                                    mapOf(
+                                        "memberIds" to members,
+                                        "memberNames" to namesMap,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Step 5: Clean up organiser requests, campus requests, reports, competitions
+            runCatching {
+                db.collection("organiser_requests").whereEqualTo("userId", uid).get().await()
+                    .documents.forEach { runCatching { it.reference.delete().await() } }
+            }
+            runCatching {
+                db.collection("campus_requests").whereEqualTo("requesterId", uid).get().await()
+                    .documents.forEach { runCatching { it.reference.delete().await() } }
+            }
+            runCatching {
+                db.collection("reports").whereEqualTo("reporterId", uid).get().await()
+                    .documents.forEach { runCatching { it.reference.delete().await() } }
+            }
+            runCatching {
+                db.collection("competitions").whereEqualTo("organiserId", uid).get().await()
+                    .documents.forEach { runCatching { it.reference.delete().await() } }
+            }
+
+            // Step 6: Delete all user-owned subcollections (xp_ledger & redemptions BEFORE private/account)
+            val subCollections = listOf(
+                "xp_ledger",
+                "redemptions",
+                "tasks",
+                "habits",
+                "checkins",
+                "notifications",
+                "challenge_memberships"
+            )
+            for (sub in subCollections) {
+                deleteCollectionDocs(userRef.collection(sub))
+            }
+
+            // Delete private/account and root profile last
+            deleteCollectionDocs(userRef.collection("private"))
+            userRef.delete().await()
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, rootPath)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun deleteCollectionDocs(collection: com.google.firebase.firestore.CollectionReference) {
+        while (true) {
+            val snap = collection.limit(200).get().await()
+            if (snap.isEmpty) break
+            val batch = db.batch()
+            snap.documents.forEach { batch.delete(it.reference) }
+            batch.commit().await()
+            if (snap.size() < 200) break
+        }
     }
 }

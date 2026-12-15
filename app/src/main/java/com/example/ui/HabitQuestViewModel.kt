@@ -1,15 +1,31 @@
 package com.example.ui
 
+import android.content.Context
+import android.net.Uri
+import android.os.SystemClock
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.AccessibilityPrefs
 import com.example.core.AiUiState
+import com.example.core.AmbientSoundPlayer
+import com.example.core.CompletionChime
+import com.example.core.FocusTrack
+import com.example.core.ImageUtils
 import com.example.core.OperationType
 import com.example.core.PreferencesManager
+import com.example.core.ReminderEngine
+import com.example.core.ReminderKind
+import com.example.core.ReminderRuntimeConfig
+import com.example.core.ReminderSchedule
 import com.example.core.ThemeMode
 import com.example.core.UiState
 import com.example.core.handleFirestoreError
+import com.example.core.reauthenticateWithGoogle
+import com.example.widget.WidgetSnapshotStore
 import com.example.domain.model.AuditLog
+import com.example.domain.model.CampusVerificationRequest
 import com.example.domain.model.Challenge
 import com.example.domain.model.ChallengeMembership
 import com.example.domain.model.CheckInStatus
@@ -17,11 +33,11 @@ import com.example.domain.model.CollegeCommunity
 import com.example.domain.model.Competition
 import com.example.domain.model.CompetitionScope
 import com.example.domain.model.Friendship
+import com.example.domain.model.GroupChallenge
 import com.example.domain.model.HabitCheckIn
 import com.example.domain.model.HabitDifficulty
 import com.example.domain.model.HabitItem
-import com.example.domain.model.HabitRoutine
-import com.example.domain.model.HabitTemplate
+import com.example.domain.model.HabitType
 import com.example.domain.model.ModerationReport
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.OrganiserRequest
@@ -51,6 +67,11 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -58,17 +79,51 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import com.example.widget.HabitQuestWidgetProvider
 import java.text.SimpleDateFormat
-import java.util.Date
+import java.util.Calendar
 import java.util.Locale
+
+data class FocusTimerUiState(
+    val totalSeconds: Int = 25 * 60,
+    val remainingSeconds: Int = 25 * 60,
+    val isRunning: Boolean = false,
+    val isCompleted: Boolean = false,
+    val isAlarmRinging: Boolean = false,
+    val focusTrack: FocusTrack = FocusTrack.SOFT_PIANO,
+    val focusVolume: Float = 0.7f,
+    val isPreviewingMusic: Boolean = false,
+    val completionChime: CompletionChime = CompletionChime.CRYSTAL_CHIME,
+    val customLabel: String = "",
+    val linkedItemTitle: String? = null,
+    val completedSessionsToday: Int = 0
+)
 
 data class AdminConsoleData(
     val organiserRequests: List<OrganiserRequest> = emptyList(),
+    val campusRequests: List<CampusVerificationRequest> = emptyList(),
+    val verifiedColleges: List<CollegeCommunity> = emptyList(),
     val reports: List<ModerationReport> = emptyList(),
-    val auditLogs: List<AuditLog> = emptyList()
+    val auditLogs: List<AuditLog> = emptyList(),
+    val allChallenges: List<Challenge> = emptyList(),
+    val allUsers: List<UserProfile> = emptyList()
+)
+
+data class CelebrationEvent(
+    val id: Long = System.currentTimeMillis(),
+    val title: String,
+    val subtitle: String,
+    val xpDelta: Long = 0L,
+    val coinsDelta: Long = 0L
 )
 
 data class HabitQuestDashboardData(
@@ -77,9 +132,9 @@ data class HabitQuestDashboardData(
     val profile: UserProfile?,
     val privateSettings: PrivateAccountSettings?,
     val accessibilityPrefs: AccessibilityPrefs,
+    val reminderSchedules: List<ReminderSchedule>,
     val tasks: List<TaskItem>,
     val habits: List<HabitItem>,
-    val routines: List<HabitRoutine>,
     val checkIns: List<HabitCheckIn>,
     val challenges: List<Challenge>,
     val challengeMemberships: List<ChallengeMembership>,
@@ -92,13 +147,17 @@ data class HabitQuestDashboardData(
     val notifications: List<NotificationItem>,
     val publicLeaderboard: List<UserProfile>,
     val myOrganiserRequests: List<OrganiserRequest>,
-    val myReports: List<ModerationReport>
-) {
+    val myCampusRequests: List<CampusVerificationRequest>,
+    val myReports: List<ModerationReport>,
     val todayDateKey: String = Engine2TrackingRepository.todayDateKey()
+) {
 
     val todayCheckInMap: Map<String, HabitCheckIn> = checkIns
         .filter { it.dateKey == todayDateKey }
         .associateBy { it.habitId }
+
+    val reminderByItemId: Map<String, ReminderSchedule> = reminderSchedules
+        .associateBy { it.itemId }
 
     val activeHabits: List<HabitItem> = habits.filter { !it.archived }
 
@@ -115,12 +174,15 @@ data class HabitQuestDashboardData(
         (todayCompletedHabitCount * 100) / todayScheduledHabits.size
     }
 
-    val todayEarnedXp: Long = xpLedger
-        .filter { entry ->
-            val ts = entry.createdAt?.toDate() ?: return@filter false
-            SimpleDateFormat("yyyy-MM-dd", Locale.US).format(ts) == todayDateKey
-        }
-        .sumOf { it.xpDelta }
+    val todayEarnedXp: Long = run {
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        xpLedger
+            .filter { entry ->
+                val ts = entry.createdAt?.toDate() ?: return@filter false
+                dateFmt.format(ts) == todayDateKey
+            }
+            .sumOf { it.xpDelta }
+    }
 
     val bestStreakAcrossHabits: Long = habits.maxOfOrNull { it.bestStreak } ?: 0L
     val completedTaskCount: Int = tasks.count { it.completed }
@@ -132,6 +194,7 @@ private data class IdentityGroup(
     val profile: UserProfile?,
     val settings: PrivateAccountSettings?,
     val prefs: AccessibilityPrefs,
+    val reminders: List<ReminderSchedule>,
     val myRequests: List<OrganiserRequest>,
     val myReports: List<ModerationReport>
 )
@@ -139,7 +202,6 @@ private data class IdentityGroup(
 private data class TrackingGroup(
     val tasks: List<TaskItem>,
     val habits: List<HabitItem>,
-    val routines: List<HabitRoutine>,
     val checkIns: List<HabitCheckIn>
 )
 
@@ -149,7 +211,8 @@ private data class CommunityGroup(
     val friendships: List<Friendship>,
     val groups: List<StudyGroup>,
     val colleges: List<CollegeCommunity>,
-    val competitions: List<Competition>
+    val competitions: List<Competition>,
+    val myCampusRequests: List<CampusVerificationRequest>
 )
 
 private data class GamificationGroup(
@@ -160,6 +223,7 @@ private data class GamificationGroup(
 )
 
 class HabitQuestViewModel(
+    private val appContext: Context,
     private val currentUserId: String,
     private val engine1: Engine1IdentityRepository,
     private val engine2: Engine2TrackingRepository,
@@ -172,6 +236,9 @@ class HabitQuestViewModel(
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _celebrationEvent = MutableStateFlow<CelebrationEvent?>(null)
+    val celebrationEvent: StateFlow<CelebrationEvent?> = _celebrationEvent.asStateFlow()
 
     private val _studentSearchResults = MutableStateFlow<List<UserProfile>>(emptyList())
     val studentSearchResults: StateFlow<List<UserProfile>> = _studentSearchResults.asStateFlow()
@@ -188,23 +255,75 @@ class HabitQuestViewModel(
     private val _exportedJson = MutableStateFlow<String?>(null)
     val exportedJson: StateFlow<String?> = _exportedJson.asStateFlow()
 
+    private val _isUploadingPhoto = MutableStateFlow(false)
+    val isUploadingPhoto: StateFlow<Boolean> = _isUploadingPhoto.asStateFlow()
+
+    private val _selectedGroupId = MutableStateFlow<String?>(null)
+    val selectedGroupId: StateFlow<String?> = _selectedGroupId.asStateFlow()
+
+    private val _focusTimerState = MutableStateFlow(FocusTimerUiState())
+    val focusTimerState: StateFlow<FocusTimerUiState> = _focusTimerState.asStateFlow()
+
+    private val _isDeletingAccount = MutableStateFlow(false)
+    val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
+
+    private val _todayDateKey = MutableStateFlow(Engine2TrackingRepository.todayDateKey())
+
+    private var aiCoachJob: Job? = null
+    private var focusTickerJob: Job? = null
+    private var focusEndElapsedMillis: Long = 0L
+    private val ambientPlayer = AmbientSoundPlayer()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedGroupChallenges: StateFlow<List<GroupChallenge>> = _selectedGroupId
+        .flatMapLatest { groupId ->
+            if (groupId.isNullOrBlank()) {
+                flowOf(emptyList())
+            } else {
+                engine3.observeGroupChallenges(groupId, currentUserId)
+                    .catch { emit(emptyList()) }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList()
+        )
+
     private val identityFlow: Flow<IdentityGroup> = combine(
         engine1.observeProfile(currentUserId),
-        engine1.observePrivateSettings(currentUserId),
-        prefsManager.accessibilityPrefs,
+        engine1.observePrivateSettings(currentUserId).onEach { settings ->
+            if (settings != null) {
+                prefsManager.saveReminderConfigSnapshot(
+                    ReminderRuntimeConfig(
+                        habitRemindersEnabled = settings.habitRemindersEnabled,
+                        taskRemindersEnabled = settings.taskRemindersEnabled,
+                        quietHoursStart = settings.quietHoursStart,
+                        quietHoursEnd = settings.quietHoursEnd
+                    )
+                )
+            }
+        },
+        combine(prefsManager.accessibilityPrefs, prefsManager.reminderSchedules) { a, r -> a to r },
         engine1.observeMyOrganiserRequests(currentUserId),
         engine3.observeMyReports(currentUserId)
-    ) { profile, settings, prefs, requests, reports ->
-        IdentityGroup(profile, settings, prefs, requests, reports)
+    ) { profile, settings, prefsPair, requests, reports ->
+        IdentityGroup(
+            profile = profile,
+            settings = settings,
+            prefs = prefsPair.first,
+            reminders = prefsPair.second,
+            myRequests = requests,
+            myReports = reports
+        )
     }
 
     private val trackingFlow: Flow<TrackingGroup> = combine(
         engine2.observeTasks(currentUserId),
         engine2.observeHabits(currentUserId),
-        engine2.observeRoutines(currentUserId),
         engine2.observeCheckIns(currentUserId)
-    ) { tasks, habits, routines, checkIns ->
-        TrackingGroup(tasks, habits, routines, checkIns)
+    ) { tasks, habits, checkIns ->
+        TrackingGroup(tasks, habits, checkIns)
     }
 
     private val communityFlow: Flow<CommunityGroup> = combine(
@@ -212,15 +331,20 @@ class HabitQuestViewModel(
         engine3.observeMyChallengeMemberships(currentUserId),
         engine3.observeFriendships(currentUserId),
         engine3.observeMyGroups(currentUserId),
-        combine(engine3.observeVerifiedColleges(), engine3.observeCompetitions()) { c, comp -> c to comp }
-    ) { challenges, memberships, friendships, groups, collegeCompPair ->
+        combine(
+            engine3.observeVerifiedColleges(),
+            engine3.observeCompetitions(),
+            engine3.observeMyCampusRequests(currentUserId)
+        ) { c, comp, reqs -> Triple(c, comp, reqs) }
+    ) { challenges, memberships, friendships, groups, campusTriple ->
         CommunityGroup(
             challenges = challenges,
             memberships = memberships,
             friendships = friendships,
             groups = groups,
-            colleges = collegeCompPair.first,
-            competitions = collegeCompPair.second
+            colleges = campusTriple.first,
+            competitions = campusTriple.second,
+            myCampusRequests = campusTriple.third
         )
     }
 
@@ -237,11 +361,12 @@ class HabitQuestViewModel(
         identityFlow,
         trackingFlow,
         communityFlow,
-        gamificationFlow
-    ) { idGroup, trkGroup, comGroup, gamGroup ->
-        val currentEmail = auth.currentUser?.email.orEmpty()
+        gamificationFlow,
+        _todayDateKey
+    ) { idGroup, trkGroup, comGroup, gamGroup, dateKey ->
+        val currentEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
         val isAdminUser = idGroup.profile?.role == UserRole.ADMIN.name ||
-            currentEmail.equals("pardhasaradhikilli273@gmail.com", ignoreCase = true)
+            currentEmail in Engine1IdentityRepository.ADMIN_EMAILS
 
         HabitQuestDashboardData(
             userId = currentUserId,
@@ -249,9 +374,12 @@ class HabitQuestViewModel(
             profile = idGroup.profile,
             privateSettings = idGroup.settings,
             accessibilityPrefs = idGroup.prefs,
+            reminderSchedules = idGroup.reminders,
             tasks = trkGroup.tasks.sortedWith(compareBy<TaskItem> { it.completed }.thenBy { it.dueDateMillis }),
-            habits = trkGroup.habits.sortedByDescending { it.currentStreak },
-            routines = trkGroup.routines,
+            habits = trkGroup.habits.sortedWith(
+                compareBy<HabitItem> { it.anytimeToday }
+                    .thenBy { Engine2TrackingRepository.effectiveStartMinuteOfDay(it) }
+            ),
             checkIns = trkGroup.checkIns,
             challenges = comGroup.challenges,
             challengeMemberships = comGroup.memberships,
@@ -264,9 +392,12 @@ class HabitQuestViewModel(
             notifications = gamGroup.notifications.sortedByDescending { it.createdAt?.seconds ?: 0L },
             publicLeaderboard = gamGroup.leaderboard,
             myOrganiserRequests = idGroup.myRequests,
-            myReports = idGroup.myReports
+            myCampusRequests = comGroup.myCampusRequests,
+            myReports = idGroup.myReports,
+            todayDateKey = dateKey
         )
     }
+        .onEach { WidgetSnapshotStore.saveFromDashboard(appContext, it) }
         .map<HabitQuestDashboardData, UiState<HabitQuestDashboardData>> { UiState.Success(it) }
         .catch { error ->
             val fsError = generateSequence(error) { it.cause }
@@ -274,8 +405,9 @@ class HabitQuestViewModel(
                 .firstOrNull()
             if (fsError == null && error is CancellationException) throw error
             handleFirestoreError(fsError ?: error, OperationType.LIST, "dashboard_combined")
-            emit(UiState.Error(fsError?.localizedMessage ?: error.localizedMessage ?: "Unable to sync your HabitQuest workspace."))
+            emit(UiState.Error(fsError?.localizedMessage ?: error.localizedMessage ?: "Unable to sync your workspace."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
@@ -288,11 +420,29 @@ class HabitQuestViewModel(
             if (user != null && user.uid == currentUserId) {
                 engine1.ensureAccountInitialized(user)
             }
+            withContext(Dispatchers.IO) {
+                ReminderEngine.ensureChannels(appContext)
+                // Reschedule active local reminders on workspace start
+                prefsManager.getReminderSchedulesSnapshot()
+                    .filter { it.enabled }
+                    .forEach { ReminderEngine.scheduleReminder(appContext, it) }
+            }
+        }
+    }
+
+    fun refreshTodayDateKey() {
+        val current = Engine2TrackingRepository.todayDateKey()
+        if (_todayDateKey.value != current) {
+            _todayDateKey.value = current
         }
     }
 
     fun clearSnackbar() {
         _snackbarMessage.value = null
+    }
+
+    fun clearCelebration() {
+        _celebrationEvent.value = null
     }
 
     fun showMessage(msg: String) {
@@ -306,14 +456,121 @@ class HabitQuestViewModel(
     private fun currentData(): HabitQuestDashboardData? =
         (uiState.value as? UiState.Success)?.data
 
-    // --- ENGINE 2 + 3 + 4 UNIFIED ACTIVITY PIPELINE (Section 13.1) ---
+    // --- REMINDERS & NOTIFICATIONS ---
+
+    fun saveItemReminder(
+        itemId: String,
+        kind: ReminderKind,
+        title: String,
+        subtitle: String,
+        hour: Int,
+        minute: Int,
+        enabled: Boolean,
+        triggerAtMillis: Long = 0L,
+        daysOfWeek: List<Int> = ReminderSchedule.ALL_DAYS
+    ) {
+        viewModelScope.launch {
+            val normalizedDays = ReminderSchedule.normalizeDays(daysOfWeek)
+            val resolvedTrigger = if (kind == ReminderKind.TASK && triggerAtMillis > 0L) {
+                computeTaskReminderMillis(triggerAtMillis, hour, minute)
+            } else {
+                triggerAtMillis
+            }
+            val schedule = ReminderSchedule(
+                itemId = itemId,
+                kind = kind,
+                title = title,
+                subtitle = subtitle,
+                hour = hour.coerceIn(0, 23),
+                minute = minute.coerceIn(0, 59),
+                enabled = enabled,
+                triggerAtMillis = resolvedTrigger,
+                daysOfWeek = normalizedDays
+            )
+            prefsManager.upsertReminderSchedule(schedule)
+            if (enabled) {
+                ReminderEngine.scheduleReminder(appContext, schedule)
+                _snackbarMessage.value = "Reminder set for ${schedule.formattedTime()}"
+            } else {
+                ReminderEngine.cancelReminder(appContext, itemId)
+                _snackbarMessage.value = "Reminder turned off for \"$title\""
+            }
+        }
+    }
+
+    fun toggleReminderEnabled(schedule: ReminderSchedule, enabled: Boolean) {
+        saveItemReminder(
+            itemId = schedule.itemId,
+            kind = schedule.kind,
+            title = schedule.title,
+            subtitle = schedule.subtitle,
+            hour = schedule.hour,
+            minute = schedule.minute,
+            enabled = enabled,
+            triggerAtMillis = schedule.triggerAtMillis,
+            daysOfWeek = schedule.daysOfWeek
+        )
+    }
+
+    fun shiftReminderMinutes(schedule: ReminderSchedule, deltaMinutes: Int) {
+        val totalMinutes = (schedule.hour * 60 + schedule.minute + deltaMinutes).mod(1440)
+        val newHour = totalMinutes / 60
+        val newMin = totalMinutes % 60
+        val newTrigger = if (schedule.kind == ReminderKind.TASK && schedule.triggerAtMillis > System.currentTimeMillis()) {
+            schedule.triggerAtMillis + deltaMinutes * 60_000L
+        } else 0L
+        saveItemReminder(
+            itemId = schedule.itemId,
+            kind = schedule.kind,
+            title = schedule.title,
+            subtitle = schedule.subtitle,
+            hour = newHour,
+            minute = newMin,
+            enabled = true,
+            triggerAtMillis = newTrigger,
+            daysOfWeek = schedule.daysOfWeek
+        )
+    }
+
+    fun sendTestReminder() {
+        val posted = ReminderEngine.postNotification(
+            context = appContext,
+            notificationId = 9001,
+            channelId = ReminderEngine.CHANNEL_HABITS,
+            title = "HabitQuest",
+            body = "Notifications are working."
+        )
+        _snackbarMessage.value = if (posted) {
+            "Test notification sent."
+        } else {
+            "Enable notifications in Settings."
+        }
+    }
+
+    private fun computeTaskReminderMillis(dueDateMillis: Long, hour: Int, minute: Int): Long {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = dueDateMillis
+            set(Calendar.HOUR_OF_DAY, hour.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val now = System.currentTimeMillis()
+        return if (cal.timeInMillis <= now + 30_000L) {
+            now + 60 * 60 * 1000L // 1 hour from now if chosen time on due date already passed
+        } else {
+            cal.timeInMillis
+        }
+    }
+
+    // --- UNIFIED ACTIVITY PIPELINE ---
 
     fun logHabitCheckIn(
         habit: HabitItem,
         loggedValue: Long,
         markRestDay: Boolean = false,
-        sourceRoutineId: String = "",
-        editNote: String = ""
+        editNote: String = "",
+        confirmAtMostDone: Boolean = false
     ) {
         val data = currentData() ?: return
         val profile = data.profile ?: return
@@ -325,21 +582,20 @@ class HabitQuestViewModel(
                 newLoggedValue = loggedValue,
                 existingCheckIns = data.checkIns,
                 markRestDay = markRestDay,
-                sourceRoutineId = sourceRoutineId,
-                editNote = editNote
+                editNote = editNote,
+                confirmAtMostDone = confirmAtMostDone
             )
             outcomeResult.onFailure {
-                _snackbarMessage.value = it.localizedMessage ?: "Could not log check-in."
+                _snackbarMessage.value = it.localizedMessage ?: "Could not save check-in."
                 return@launch
             }
             val outcome = outcomeResult.getOrThrow()
 
             if (markRestDay) {
-                _snackbarMessage.value = "Rest day saved for ${habit.title} — streak preserved at ${outcome.newStreak}!"
+                _snackbarMessage.value = "Rest day saved — ${habit.title} streak stays at ${outcome.newStreak}d"
                 return@launch
             }
 
-            // 1) Engine 3: contribute verified activity to matching active challenges (without duplicate XP)
             var newlyCompletedChallenges: List<ChallengeMembership> = emptyList()
             if (outcome.loggedDelta > 0L || outcome.newlyCompleted) {
                 val contributionDelta = if (outcome.loggedDelta > 0L) outcome.loggedDelta else loggedValue.coerceAtLeast(1L)
@@ -353,19 +609,18 @@ class HabitQuestViewModel(
                 }
             }
 
-            // 2) Engine 4: award XP ONCE for this checkInId (GAM-18 / Rule 4 / Rule 13)
             val xpAmount = if (outcome.status == CheckInStatus.COMPLETED) {
                 PlatformCatalogs.XP_PER_HABIT_CHECKIN
-            } else if (outcome.status == CheckInStatus.PARTIAL) {
-                PlatformCatalogs.XP_PER_PARTIAL_CHECKIN
             } else 0L
 
             var updatedProfile = profile
             var runningTodayXp = data.todayEarnedXp
+            var totalXpAdded = 0L
+            var totalCoinsAdded = 0L
             val notes = mutableListOf<String>()
 
             if (xpAmount > 0L) {
-                val coinAmount = if (outcome.status == CheckInStatus.COMPLETED) PlatformCatalogs.COINS_PER_HABIT else 2L
+                val coinAmount = PlatformCatalogs.COINS_PER_HABIT
                 engine4.awardXpOnce(
                     currentProfile = updatedProfile,
                     sourceType = XpSourceType.CHECKIN,
@@ -382,14 +637,13 @@ class HabitQuestViewModel(
                             level = res.newLevel
                         )
                         runningTodayXp += res.xpAdded
+                        totalXpAdded += res.xpAdded
+                        totalCoinsAdded += res.coinsAdded
                         notes.add("+${res.xpAdded} XP")
-                    } else if (sourceRoutineId.isNotBlank()) {
-                        notes.add("Routine step synced (already credited once)")
                     }
                 }
             }
 
-            // 3) Streak milestone bonus (3, 7, 14, 30 days) — awarded once per milestone
             if (outcome.newlyCompleted && outcome.newStreak in listOf(3L, 7L, 14L, 30L)) {
                 engine4.awardXpOnce(
                     currentProfile = updatedProfile,
@@ -407,12 +661,13 @@ class HabitQuestViewModel(
                             level = res.newLevel
                         )
                         runningTodayXp += res.xpAdded
+                        totalXpAdded += res.xpAdded
+                        totalCoinsAdded += res.coinsAdded
                         notes.add("${outcome.newStreak}d Streak Bonus +${res.xpAdded} XP!")
                     }
                 }
             }
 
-            // 4) Challenge completion reward (once per challenge)
             for (completed in newlyCompletedChallenges) {
                 engine4.awardXpOnce(
                     currentProfile = updatedProfile,
@@ -430,31 +685,55 @@ class HabitQuestViewModel(
                             level = res.newLevel
                         )
                         runningTodayXp += res.xpAdded
+                        totalXpAdded += res.xpAdded
+                        totalCoinsAdded += res.coinsAdded
                         notes.add("Challenge Complete +${res.xpAdded} XP!")
                     }
                 }
             }
 
-            val statusLabel = if (outcome.status == CheckInStatus.COMPLETED) "Completed" else "Progress saved"
-            val summary = if (notes.isEmpty()) "$statusLabel: ${habit.title}" else "$statusLabel (${notes.joinToString(" · ")})"
-            _snackbarMessage.value = summary
+            if (outcome.status == CheckInStatus.COMPLETED && (totalXpAdded > 0L || outcome.newlyCompleted)) {
+                _celebrationEvent.value = CelebrationEvent(
+                    title = if (newlyCompletedChallenges.isNotEmpty()) {
+                        "Challenge Complete!"
+                    } else {
+                        "${habit.title} Done"
+                    },
+                    subtitle = "${outcome.newStreak}-day streak going strong",
+                    xpDelta = totalXpAdded,
+                    coinsDelta = totalCoinsAdded
+                )
+            } else if (outcome.status == CheckInStatus.MISSED && habit.reduceGoal) {
+                _snackbarMessage.value = "Exceeded limit: $loggedValue / ${habit.targetValue} ${habit.unit}"
+            } else if (outcome.status == CheckInStatus.PARTIAL) {
+                val suffix = if (habit.reduceGoal) " max" else ""
+                _snackbarMessage.value = "Logged $loggedValue / ${habit.targetValue}$suffix ${habit.unit}"
+            } else {
+                val statusLabel = if (outcome.status == CheckInStatus.COMPLETED) "Completed" else "Progress saved"
+                _snackbarMessage.value = if (notes.isEmpty()) "$statusLabel: ${habit.title}" else "$statusLabel (${notes.joinToString(" · ")})"
+            }
         }
     }
 
-    /**
-     * Rule 3: Completing a routine step records the underlying habit check-in idempotently.
-     */
-    fun completeRoutineStep(routine: HabitRoutine, habit: HabitItem) {
-        logHabitCheckIn(
-            habit = habit,
-            loggedValue = habit.targetValue,
-            markRestDay = false,
-            sourceRoutineId = routine.id,
-            editNote = "Completed via routine: ${routine.title}"
-        )
+    fun markHabitMissed(habit: HabitItem) {
+        val data = currentData() ?: return
+        viewModelScope.launch {
+            engine2.recordCheckIn(
+                habit = habit,
+                dateKey = data.todayDateKey,
+                newLoggedValue = 0L,
+                existingCheckIns = data.checkIns,
+                markMissed = true,
+                editNote = "Marked not completed"
+            ).onSuccess {
+                _snackbarMessage.value = "Marked \"${habit.title}\" as not completed."
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Could not update habit status."
+            }
+        }
     }
 
-    // --- TASKS (Separate Logic from Habits - Rule 1) ---
+    // --- TASKS ---
 
     fun createTask(
         title: String,
@@ -462,11 +741,44 @@ class HabitQuestViewModel(
         category: String,
         priority: PriorityLevel,
         dueDateMillis: Long,
-        subtasks: List<String>
+        subtasks: List<String>,
+        startMinuteOfDay: Long = 10 * 60L,
+        endMinuteOfDay: Long = 11 * 60L,
+        reminderEnabled: Boolean = true,
+        reminderHour: Int = 9,
+        reminderMinute: Int = 0
     ) {
         viewModelScope.launch {
-            engine2.createTask(title, notes, category, priority, dueDateMillis, subtasks)
-                .onSuccess { _snackbarMessage.value = "Task \"$title\" added." }
+            engine2.createTask(
+                title = title,
+                notes = notes,
+                category = category,
+                priority = priority,
+                dueDateMillis = dueDateMillis,
+                subtasks = subtasks,
+                startMinuteOfDay = startMinuteOfDay,
+                endMinuteOfDay = endMinuteOfDay
+            )
+                .onSuccess { taskId ->
+                    if (reminderEnabled) {
+                        val trigger = computeTaskReminderMillis(dueDateMillis, reminderHour, reminderMinute)
+                        val schedule = ReminderSchedule(
+                            itemId = taskId,
+                            kind = ReminderKind.TASK,
+                            title = title.trim(),
+                            subtitle = "$category task · ${priority.name.lowercase()} priority",
+                            hour = reminderHour.coerceIn(0, 23),
+                            minute = reminderMinute.coerceIn(0, 59),
+                            enabled = true,
+                            triggerAtMillis = trigger
+                        )
+                        prefsManager.upsertReminderSchedule(schedule)
+                        ReminderEngine.scheduleReminder(appContext, schedule)
+                        _snackbarMessage.value = "Task \"$title\" added with ${schedule.formattedTime()} reminder"
+                    } else {
+                        _snackbarMessage.value = "Task \"$title\" added."
+                    }
+                }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to create task." }
         }
     }
@@ -480,6 +792,12 @@ class HabitQuestViewModel(
                     _snackbarMessage.value = it.localizedMessage ?: "Failed to update task."
                     return@launch
                 }
+            if (completed) {
+                ReminderEngine.cancelReminder(appContext, task.id)
+                data.reminderByItemId[task.id]?.let { existing ->
+                    prefsManager.upsertReminderSchedule(existing.copy(enabled = false))
+                }
+            }
             if (completed && profile != null) {
                 engine4.awardXpOnce(
                     currentProfile = profile,
@@ -490,15 +808,32 @@ class HabitQuestViewModel(
                     requestedCoins = PlatformCatalogs.COINS_PER_TASK,
                     todayEarnedXp = data.todayEarnedXp
                 ).onSuccess { res ->
-                    _snackbarMessage.value = if (res.awarded) {
-                        "Task completed! +${res.xpAdded} XP · +${res.coinsAdded} Coins"
+                    if (res.awarded) {
+                        _celebrationEvent.value = CelebrationEvent(
+                            title = "Task Checked Off",
+                            subtitle = task.title,
+                            xpDelta = res.xpAdded,
+                            coinsDelta = res.coinsAdded
+                        )
                     } else {
-                        "Task marked completed."
+                        _snackbarMessage.value = "Task completed."
                     }
                 }
             } else {
                 _snackbarMessage.value = if (completed) "Task completed." else "Task reopened."
             }
+        }
+    }
+
+    fun markTaskMissed(task: TaskItem) {
+        viewModelScope.launch {
+            engine2.markTaskMissed(task)
+                .onSuccess {
+                    _snackbarMessage.value = "Marked \"${task.title}\" as not completed."
+                }
+                .onFailure {
+                    _snackbarMessage.value = it.localizedMessage ?: "Could not update task status."
+                }
         }
     }
 
@@ -512,20 +847,84 @@ class HabitQuestViewModel(
     fun rescheduleTask(taskId: String, newDueDateMillis: Long) {
         viewModelScope.launch {
             engine2.rescheduleTask(taskId, newDueDateMillis)
-                .onSuccess { _snackbarMessage.value = "Task rescheduled." }
+                .onSuccess {
+                    val existing = prefsManager.getReminderSchedulesSnapshot().firstOrNull { it.itemId == taskId }
+                    if (existing != null && existing.enabled) {
+                        val updated = existing.copy(
+                            triggerAtMillis = computeTaskReminderMillis(newDueDateMillis, existing.hour, existing.minute)
+                        )
+                        prefsManager.upsertReminderSchedule(updated)
+                        ReminderEngine.scheduleReminder(appContext, updated)
+                    }
+                    _snackbarMessage.value = "Task moved to tomorrow."
+                }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not reschedule task." }
+        }
+    }
+
+    fun updateTask(
+        taskId: String,
+        title: String,
+        notes: String,
+        category: String,
+        priority: PriorityLevel,
+        dueDateMillis: Long,
+        subtasks: List<String>,
+        startMinuteOfDay: Long,
+        endMinuteOfDay: Long,
+        reminderEnabled: Boolean,
+        reminderHour: Int,
+        reminderMinute: Int
+    ) {
+        viewModelScope.launch {
+            engine2.updateTask(
+                taskId = taskId,
+                title = title,
+                notes = notes,
+                category = category,
+                priority = priority,
+                dueDateMillis = dueDateMillis,
+                subtasks = subtasks,
+                startMinuteOfDay = startMinuteOfDay,
+                endMinuteOfDay = endMinuteOfDay
+            ).onSuccess {
+                val trigger = computeTaskReminderMillis(dueDateMillis, reminderHour, reminderMinute)
+                val schedule = ReminderSchedule(
+                    itemId = taskId,
+                    kind = ReminderKind.TASK,
+                    title = title.trim(),
+                    subtitle = "$category task · ${priority.name.lowercase()} priority",
+                    hour = reminderHour.coerceIn(0, 23),
+                    minute = reminderMinute.coerceIn(0, 59),
+                    enabled = reminderEnabled,
+                    triggerAtMillis = trigger
+                )
+                prefsManager.upsertReminderSchedule(schedule)
+                if (reminderEnabled) {
+                    ReminderEngine.scheduleReminder(appContext, schedule)
+                } else {
+                    ReminderEngine.cancelReminder(appContext, taskId)
+                }
+                _snackbarMessage.value = "Task \"$title\" updated."
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Failed to update task."
+            }
         }
     }
 
     fun deleteTask(taskId: String) {
         viewModelScope.launch {
             engine2.deleteTask(taskId)
-                .onSuccess { _snackbarMessage.value = "Task deleted." }
+                .onSuccess {
+                    ReminderEngine.cancelReminder(appContext, taskId)
+                    prefsManager.removeReminderSchedule(taskId)
+                    _snackbarMessage.value = "Task deleted."
+                }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not delete task." }
         }
     }
 
-    // --- HABITS & ROUTINES ---
+    // --- HABITS ---
 
     fun createHabit(
         title: String,
@@ -541,7 +940,17 @@ class HabitQuestViewModel(
         difficulty: HabitDifficulty,
         priority: PriorityLevel,
         visibility: VisibilityScope,
-        stackAfterHabitId: String = ""
+        startMinuteOfDay: Long,
+        endMinuteOfDay: Long,
+        stackAfterHabitId: String = "",
+        reminderEnabled: Boolean = true,
+        reminderHour: Int = 8,
+        reminderMinute: Int = 0,
+        habitType: HabitType = HabitType.YES_NO,
+        anytimeToday: Boolean = false,
+        colorHex: String = "#22C55E",
+        promptQuestion: String = "",
+        reminderDays: List<Int> = ReminderSchedule.ALL_DAYS
     ) {
         viewModelScope.launch {
             engine2.createHabit(
@@ -558,31 +967,45 @@ class HabitQuestViewModel(
                 difficulty = difficulty,
                 priority = priority,
                 visibility = visibility,
-                stackAfterHabitId = stackAfterHabitId
-            ).onSuccess { _snackbarMessage.value = "Habit \"$title\" created!" }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to create habit." }
+                startMinuteOfDay = startMinuteOfDay,
+                endMinuteOfDay = endMinuteOfDay,
+                stackAfterHabitId = stackAfterHabitId,
+                habitType = habitType,
+                anytimeToday = anytimeToday,
+                colorHex = colorHex,
+                promptQuestion = promptQuestion
+            ).onSuccess { habitId ->
+                if (reminderEnabled) {
+                    val schedule = ReminderSchedule(
+                        itemId = habitId,
+                        kind = ReminderKind.HABIT,
+                        title = title.trim(),
+                        subtitle = if (habitType == HabitType.MEASURABLE) {
+                            "Goal: $targetValue $unit"
+                        } else {
+                            promptQuestion.ifBlank { "Time to check in" }
+                        },
+                        hour = reminderHour.coerceIn(0, 23),
+                        minute = reminderMinute.coerceIn(0, 59),
+                        enabled = true,
+                        daysOfWeek = ReminderSchedule.normalizeDays(reminderDays)
+                    )
+                    prefsManager.upsertReminderSchedule(schedule)
+                    ReminderEngine.scheduleReminder(appContext, schedule)
+                    _snackbarMessage.value = "Habit \"$title\" created · Reminder ${schedule.formattedTime()}"
+                } else {
+                    _snackbarMessage.value = "Habit \"$title\" created!"
+                }
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Failed to create habit."
+            }
         }
     }
 
-    fun addHabitFromTemplate(template: HabitTemplate) {
-        createHabit(
-            title = template.title,
-            description = template.description,
-            category = template.category,
-            scheduleType = ScheduleType.DAILY,
-            scheduledDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
-            weeklyTargetCount = 7L,
-            targetValue = template.targetValue,
-            minCompletionValue = template.minCompletionValue,
-            unit = template.unit,
-            reduceGoal = template.reduceGoal,
-            difficulty = template.difficulty,
-            priority = PriorityLevel.MEDIUM,
-            visibility = VisibilityScope.PRIVATE
-        )
-    }
-
     fun addHabitFromAiSuggestion(suggestion: AiHabitSuggestion) {
+        val startMin = (suggestion.suggestedStartHour.coerceIn(5, 22) * 60).toLong()
+        val endMin = (startMin + suggestion.durationMinutes.coerceIn(15, 120)).coerceAtMost(1440L)
+        val type = if (suggestion.targetValue > 1L) HabitType.MEASURABLE else HabitType.YES_NO
         createHabit(
             title = suggestion.title,
             description = suggestion.rationale,
@@ -590,13 +1013,22 @@ class HabitQuestViewModel(
             scheduleType = ScheduleType.DAILY,
             scheduledDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
             weeklyTargetCount = 7L,
-            targetValue = suggestion.targetValue,
-            minCompletionValue = (suggestion.targetValue / 2L).coerceAtLeast(1L),
+            targetValue = suggestion.targetValue.coerceAtLeast(1L),
+            minCompletionValue = suggestion.targetValue.coerceAtLeast(1L),
             unit = suggestion.unit,
             reduceGoal = false,
             difficulty = HabitDifficulty.MEDIUM,
             priority = PriorityLevel.MEDIUM,
-            visibility = VisibilityScope.PRIVATE
+            visibility = VisibilityScope.PRIVATE,
+            startMinuteOfDay = startMin,
+            endMinuteOfDay = endMin,
+            reminderEnabled = true,
+            reminderHour = (startMin / 60).toInt(),
+            reminderMinute = (startMin % 60).toInt(),
+            habitType = type,
+            anytimeToday = false,
+            colorHex = "#22C55E",
+            promptQuestion = suggestion.rationale
         )
     }
 
@@ -604,7 +1036,17 @@ class HabitQuestViewModel(
         viewModelScope.launch {
             val next = !habit.paused
             engine2.setHabitPausedOrArchived(habit.id, paused = next)
-                .onSuccess { _snackbarMessage.value = if (next) "Habit paused." else "Habit resumed." }
+                .onSuccess {
+                    val existing = prefsManager.getReminderSchedulesSnapshot().firstOrNull { it.itemId == habit.id }
+                    if (existing != null) {
+                        if (next) {
+                            ReminderEngine.cancelReminder(appContext, habit.id)
+                        } else if (existing.enabled) {
+                            ReminderEngine.scheduleReminder(appContext, existing)
+                        }
+                    }
+                    _snackbarMessage.value = if (next) "Habit paused." else "Habit resumed."
+                }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Update failed." }
         }
     }
@@ -612,28 +1054,102 @@ class HabitQuestViewModel(
     fun archiveHabit(habit: HabitItem) {
         viewModelScope.launch {
             engine2.setHabitPausedOrArchived(habit.id, archived = true)
-                .onSuccess { _snackbarMessage.value = "Habit archived (history preserved)." }
+                .onSuccess {
+                    ReminderEngine.cancelReminder(appContext, habit.id)
+                    prefsManager.removeReminderSchedule(habit.id)
+                    _snackbarMessage.value = "Habit archived."
+                }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Archive failed." }
         }
     }
 
-    fun createRoutine(title: String, description: String, orderedHabitIds: List<String>, reminderTime: String) {
+    fun updateHabit(
+        habitId: String,
+        title: String,
+        description: String,
+        category: String,
+        scheduleType: ScheduleType,
+        scheduledDays: List<Long>,
+        weeklyTargetCount: Long,
+        targetValue: Long,
+        minCompletionValue: Long,
+        unit: String,
+        reduceGoal: Boolean,
+        difficulty: HabitDifficulty,
+        priority: PriorityLevel,
+        startMinuteOfDay: Long,
+        endMinuteOfDay: Long,
+        habitType: HabitType,
+        anytimeToday: Boolean,
+        colorHex: String,
+        promptQuestion: String,
+        reminderEnabled: Boolean,
+        reminderHour: Int,
+        reminderMinute: Int,
+        reminderDays: List<Int>
+    ) {
         viewModelScope.launch {
-            engine2.createRoutine(title, description, orderedHabitIds, reminderTime)
-                .onSuccess { _snackbarMessage.value = "Routine \"$title\" created." }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not create routine." }
+            engine2.updateHabit(
+                habitId = habitId,
+                title = title,
+                description = description,
+                category = category,
+                scheduleType = scheduleType,
+                scheduledDays = scheduledDays,
+                weeklyTargetCount = weeklyTargetCount,
+                targetValue = targetValue,
+                minCompletionValue = minCompletionValue,
+                unit = unit,
+                reduceGoal = reduceGoal,
+                difficulty = difficulty,
+                priority = priority,
+                startMinuteOfDay = startMinuteOfDay,
+                endMinuteOfDay = endMinuteOfDay,
+                habitType = habitType,
+                anytimeToday = anytimeToday,
+                colorHex = colorHex,
+                promptQuestion = promptQuestion
+            ).onSuccess {
+                val schedule = ReminderSchedule(
+                    itemId = habitId,
+                    kind = ReminderKind.HABIT,
+                    title = title.trim(),
+                    subtitle = if (habitType == HabitType.MEASURABLE) {
+                        "Goal: $targetValue $unit"
+                    } else {
+                        promptQuestion.ifBlank { "Time to check in" }
+                    },
+                    hour = reminderHour.coerceIn(0, 23),
+                    minute = reminderMinute.coerceIn(0, 59),
+                    enabled = reminderEnabled,
+                    daysOfWeek = ReminderSchedule.normalizeDays(reminderDays)
+                )
+                prefsManager.upsertReminderSchedule(schedule)
+                if (reminderEnabled) {
+                    ReminderEngine.scheduleReminder(appContext, schedule)
+                } else {
+                    ReminderEngine.cancelReminder(appContext, habitId)
+                }
+                _snackbarMessage.value = "Habit \"$title\" updated."
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Failed to update habit."
+            }
         }
     }
 
-    fun deleteRoutine(routineId: String) {
+    fun deleteHabit(habitId: String) {
         viewModelScope.launch {
-            engine2.deleteRoutine(routineId)
-                .onSuccess { _snackbarMessage.value = "Routine removed." }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not remove routine." }
+            engine2.deleteHabit(habitId)
+                .onSuccess {
+                    ReminderEngine.cancelReminder(appContext, habitId)
+                    prefsManager.removeReminderSchedule(habitId)
+                    _snackbarMessage.value = "Habit deleted."
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not delete habit." }
         }
     }
 
-    // --- CHALLENGES, SOCIAL, GROUPS & CAMPUS (Engine 3) ---
+    // --- CHALLENGES, SOCIAL, GROUPS & CAMPUS ---
 
     fun joinChallenge(challenge: Challenge) {
         viewModelScope.launch {
@@ -643,11 +1159,70 @@ class HabitQuestViewModel(
         }
     }
 
-    fun leaveChallenge(challengeId: String) {
+    fun leaveChallenge(challenge: Challenge) {
         viewModelScope.launch {
-            engine3.leaveChallenge(challengeId)
-                .onSuccess { _snackbarMessage.value = "Left challenge." }
+            engine3.leaveChallenge(challenge.id, challenge.creatorId)
+                .onSuccess { _snackbarMessage.value = "Left \"${challenge.title}\"." }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not leave challenge." }
+        }
+    }
+
+    fun deleteChallenge(challenge: Challenge) {
+        viewModelScope.launch {
+            engine3.deleteChallenge(challenge.id, challenge.inviteCode)
+                .onSuccess { _snackbarMessage.value = "Deleted \"${challenge.title}\"." }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not delete challenge." }
+        }
+    }
+
+    fun joinChallengeByInviteCode(code: String) {
+        viewModelScope.launch {
+            engine3.joinChallengeByInviteCode(code)
+                .onSuccess { joined -> _snackbarMessage.value = "Joined \"${joined.title}\"!" }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not find challenge for that code." }
+        }
+    }
+
+    fun logChallengeProgress(
+        challenge: Challenge,
+        delta: Long,
+        markComplete: Boolean = false
+    ) {
+        val data = currentData() ?: return
+        val membership = data.challengeMemberships.firstOrNull { it.challengeId == challenge.id } ?: return
+        val profile = data.profile ?: return
+        viewModelScope.launch {
+            engine3.logChallengeProgress(challenge, membership, delta, markComplete)
+                .onSuccess { completedMem ->
+                    if (completedMem != null) {
+                        engine4.awardXpOnce(
+                            currentProfile = profile,
+                            sourceType = XpSourceType.CHALLENGE,
+                            sourceId = challenge.id,
+                            description = "Completed challenge: ${challenge.title}",
+                            requestedXp = challenge.xpReward.coerceIn(10L, 400L),
+                            requestedCoins = challenge.coinReward.coerceIn(0L, 200L),
+                            todayEarnedXp = data.todayEarnedXp
+                        ).onSuccess { res ->
+                            if (res.awarded) {
+                                _celebrationEvent.value = CelebrationEvent(
+                                    title = "Challenge Completed!",
+                                    subtitle = challenge.title,
+                                    xpDelta = res.xpAdded,
+                                    coinsDelta = res.coinsAdded
+                                )
+                            } else {
+                                _snackbarMessage.value = "Challenge \"${challenge.title}\" completed!"
+                            }
+                        }
+                    } else {
+                        val nextVal = (membership.currentProgress + delta).coerceAtMost(challenge.targetValue)
+                        _snackbarMessage.value = "Logged $nextVal / ${challenge.targetValue} ${challenge.unit}"
+                    }
+                }
+                .onFailure {
+                    _snackbarMessage.value = it.localizedMessage ?: "Could not update challenge progress."
+                }
         }
     }
 
@@ -712,19 +1287,174 @@ class HabitQuestViewModel(
         }
     }
 
-    fun createStudyGroup(name: String, description: String, goalTitle: String, goalTarget: Long, goalUnit: String) {
+    fun removeOrCancelFriendship(friendshipId: String, label: String = "Friend removed.") {
         viewModelScope.launch {
-            engine3.createStudyGroup(name, description, goalTitle, goalTarget, goalUnit)
-                .onSuccess { _snackbarMessage.value = "Private group \"$name\" created." }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to create group." }
+            engine3.removeOrCancelFriendship(friendshipId)
+                .onSuccess { _snackbarMessage.value = label }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not update connection." }
         }
     }
 
-    fun contributeGroupGoal(groupId: String, amount: Long) {
+    fun selectGroup(groupId: String?) {
+        _selectedGroupId.value = groupId
+        if (!groupId.isNullOrBlank()) {
+            val group = currentData()?.studyGroups?.firstOrNull { it.id == groupId }
+            if (group != null) {
+                viewModelScope.launch { engine3.ensureGroupInviteIndexed(group) }
+            }
+        }
+    }
+
+    fun createStudyGroup(
+        name: String,
+        description: String,
+        friends: List<Pair<String, String>> = emptyList()
+    ) {
+        val myName = currentData()?.profile?.displayName?.ifBlank { "Leader" } ?: "Leader"
         viewModelScope.launch {
-            engine3.contributeGroupGoal(groupId, amount)
-                .onSuccess { _snackbarMessage.value = "Added +$amount to shared group goal!" }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to contribute." }
+            engine3.createStudyGroup(
+                creatorName = myName,
+                name = name,
+                description = description,
+                friends = friends
+            ).onSuccess { newId ->
+                _snackbarMessage.value = "Group \"$name\" created."
+                _selectedGroupId.value = newId
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Failed to create group."
+            }
+        }
+    }
+
+    fun joinGroupByInviteCode(code: String) {
+        val myName = currentData()?.profile?.displayName?.ifBlank { "Member" } ?: "Member"
+        viewModelScope.launch {
+            engine3.joinGroupByInviteCode(code, myName)
+                .onSuccess { groupName ->
+                    _snackbarMessage.value = "Joined \"$groupName\"!"
+                }
+                .onFailure {
+                    _snackbarMessage.value = it.localizedMessage ?: "Could not join group."
+                }
+        }
+    }
+
+    fun leaveGroup(group: StudyGroup) {
+        viewModelScope.launch {
+            engine3.leaveGroup(group)
+                .onSuccess {
+                    if (_selectedGroupId.value == group.id) _selectedGroupId.value = null
+                    _snackbarMessage.value = "Left ${group.name}."
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not leave group." }
+        }
+    }
+
+    fun deleteGroup(group: StudyGroup) {
+        viewModelScope.launch {
+            engine3.deleteGroup(group)
+                .onSuccess {
+                    if (_selectedGroupId.value == group.id) _selectedGroupId.value = null
+                    _snackbarMessage.value = "Deleted ${group.name}."
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not delete group." }
+        }
+    }
+
+    fun addFriendsToGroup(group: StudyGroup, friends: List<Pair<String, String>>) {
+        viewModelScope.launch {
+            engine3.addFriendsToGroup(group, friends)
+                .onSuccess {
+                    _snackbarMessage.value = "Added ${friends.size} friend(s) to ${group.name}"
+                }
+                .onFailure {
+                    _snackbarMessage.value = it.localizedMessage ?: "Could not add friends."
+                }
+        }
+    }
+
+    fun createGroupChallenge(
+        group: StudyGroup,
+        title: String,
+        description: String,
+        targetValue: Long,
+        unit: String
+    ) {
+        val myName = currentData()?.profile?.displayName?.ifBlank { "Member" } ?: "Member"
+        viewModelScope.launch {
+            engine3.createGroupChallenge(group, myName, title, description, targetValue, unit)
+                .onSuccess { _snackbarMessage.value = "Challenge sent to ${group.name}!" }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not send challenge." }
+        }
+    }
+
+    fun logGroupChallengeProgress(
+        groupId: String,
+        challenge: GroupChallenge,
+        delta: Long,
+        markComplete: Boolean = false
+    ) {
+        val myName = currentData()?.profile?.displayName?.ifBlank { "Member" } ?: "Member"
+        viewModelScope.launch {
+            engine3.logGroupChallengeProgress(groupId, challenge, myName, delta, markComplete)
+                .onSuccess { justFinished ->
+                    _snackbarMessage.value = if (justFinished) {
+                        "Completed \"${challenge.title}\" in group!"
+                    } else {
+                        "Group challenge progress updated."
+                    }
+                }
+                .onFailure {
+                    _snackbarMessage.value = it.localizedMessage ?: "Could not update progress."
+                }
+        }
+    }
+
+    fun deleteGroupChallenge(group: StudyGroup, challengeId: String) {
+        val isCreator = group.leaderId == currentUserId || (currentData()?.isAdmin == true)
+        if (!isCreator) {
+            _snackbarMessage.value = "Only the group creator can delete challenges."
+            return
+        }
+        viewModelScope.launch {
+            engine3.deleteGroupChallenge(group.id, challengeId)
+                .onSuccess { _snackbarMessage.value = "Challenge deleted." }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not delete challenge." }
+        }
+    }
+
+    fun submitCampusVerificationRequest(
+        collegeName: String,
+        city: String,
+        departmentsCsv: String,
+        hostelsCsv: String,
+        reason: String
+    ) {
+        val myName = currentData()?.profile?.displayName?.ifBlank { "Student" } ?: "Student"
+        val depts = departmentsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        val hostels = hostelsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+        viewModelScope.launch {
+            engine3.submitCampusVerificationRequest(myName, collegeName, city, depts, hostels, reason)
+                .onSuccess { _snackbarMessage.value = "Campus verification request sent to Admin." }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not submit campus request." }
+        }
+    }
+
+    fun joinVerifiedCollege(college: CollegeCommunity) {
+        val profile = currentData()?.profile ?: return
+        viewModelScope.launch {
+            engine3.joinVerifiedCollege(profile, college)
+                .onSuccess { _snackbarMessage.value = "Joined ${college.name} campus community!" }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not join campus." }
+        }
+    }
+
+    fun leaveVerifiedCollege() {
+        val profile = currentData()?.profile ?: return
+        viewModelScope.launch {
+            engine3.leaveVerifiedCollege(profile)
+                .onSuccess { _snackbarMessage.value = "Left campus community." }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not leave campus." }
         }
     }
 
@@ -751,6 +1481,36 @@ class HabitQuestViewModel(
         }
     }
 
+    fun leaveCompetition(competitionId: String) {
+        viewModelScope.launch {
+            engine3.leaveCompetition(competitionId)
+                .onSuccess { _snackbarMessage.value = "Withdrew from competition." }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not withdraw." }
+        }
+    }
+
+    fun updateCompetitionStatus(competitionId: String, nextStatus: String, winnerName: String? = null) {
+        viewModelScope.launch {
+            engine3.updateCompetitionStatus(competitionId, nextStatus, winnerName)
+                .onSuccess {
+                    _snackbarMessage.value = when (nextStatus) {
+                        "ACTIVE" -> "Competition is now live!"
+                        "COMPLETED" -> if (!winnerName.isNullOrBlank()) "Completed! Winner: $winnerName" else "Competition marked complete!"
+                        else -> "Competition updated."
+                    }
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not update competition." }
+        }
+    }
+
+    fun deleteCompetition(competitionId: String) {
+        viewModelScope.launch {
+            engine3.deleteCompetition(competitionId)
+                .onSuccess { _snackbarMessage.value = "Competition deleted." }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not delete competition." }
+        }
+    }
+
     fun submitReportOrAppeal(targetType: String, targetId: String, reason: String, details: String) {
         viewModelScope.launch {
             engine3.submitReportOrAppeal(targetType, targetId, reason, details)
@@ -765,7 +1525,12 @@ class HabitQuestViewModel(
         val profile = currentData()?.profile ?: return
         viewModelScope.launch {
             engine4.redeemVirtualReward(profile, reward)
-                .onSuccess { _snackbarMessage.value = "Unlocked ${reward.title}!" }
+                .onSuccess {
+                    _celebrationEvent.value = CelebrationEvent(
+                        title = "Reward Unlocked",
+                        subtitle = reward.title
+                    )
+                }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not redeem reward." }
         }
     }
@@ -777,24 +1542,46 @@ class HabitQuestViewModel(
     }
 
     fun generateAiCoachRecommendations(focusArea: String) {
-        val data = currentData() ?: return
-        viewModelScope.launch {
+        val data = currentData() ?: run {
+            _aiCoachState.value = AiUiState.Error("Dashboard is still loading. Try again in a moment.")
+            return
+        }
+        aiCoachJob?.cancel()
+        aiCoachJob = viewModelScope.launch {
             _aiCoachState.value = AiUiState.Loading
-            aiCoachRepo.generateHabitRecommendations(
-                profile = data.profile,
-                privateSettings = data.privateSettings,
-                habits = data.habits,
-                completionRatePercent = data.todayHabitCompletionPercent,
-                focusAreaOverride = focusArea
-            ).onSuccess { result ->
-                _aiCoachState.value = AiUiState.Success(result)
-            }.onFailure { err ->
-                _aiCoachState.value = AiUiState.Error(err.localizedMessage ?: "AI Coach is temporarily unavailable.")
+            try {
+                aiCoachRepo.generateHabitRecommendations(
+                    profile = data.profile,
+                    privateSettings = data.privateSettings,
+                    habits = data.habits,
+                    completionRatePercent = data.todayHabitCompletionPercent,
+                    focusAreaOverride = focusArea
+                ).onSuccess { result ->
+                    _aiCoachState.value = AiUiState.Success(result)
+                }.onFailure { err ->
+                    _aiCoachState.value = AiUiState.Error(
+                        err.localizedMessage ?: "Habit Coach is temporarily unavailable."
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Exception) {
+                _aiCoachState.value = AiUiState.Error(
+                    t.localizedMessage ?: "Habit Coach is temporarily unavailable."
+                )
             }
         }
     }
 
-    // --- ENGINE 1 PROFILE, PRIVACY, ORGANISER APPLICATION & ADMIN ---
+    fun cancelAiCoachGeneration() {
+        aiCoachJob?.cancel()
+        aiCoachJob = null
+        if (_aiCoachState.value is AiUiState.Loading) {
+            _aiCoachState.value = AiUiState.Idle
+        }
+    }
+
+    // --- PROFILE, PRIVACY & ADMIN ---
 
     fun updateProfile(
         displayName: String,
@@ -827,6 +1614,29 @@ class HabitQuestViewModel(
         }
     }
 
+    fun uploadProfilePhoto(uri: Uri) {
+        viewModelScope.launch {
+            _isUploadingPhoto.value = true
+            val encoded = ImageUtils.encodeAvatarUriToBase64(appContext, uri)
+            encoded.onSuccess { base64 ->
+                engine1.updateAvatarPhoto(base64)
+                    .onSuccess { _snackbarMessage.value = "Profile photo updated!" }
+                    .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not save photo." }
+            }.onFailure { err ->
+                _snackbarMessage.value = err.localizedMessage ?: "Could not process selected photo."
+            }
+            _isUploadingPhoto.value = false
+        }
+    }
+
+    fun removeProfilePhoto() {
+        viewModelScope.launch {
+            engine1.updateAvatarPhoto("")
+                .onSuccess { _snackbarMessage.value = "Profile photo removed." }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not remove photo." }
+        }
+    }
+
     fun updatePrivateSettings(
         aiEnabled: Boolean,
         aiShareHabits: Boolean,
@@ -847,8 +1657,19 @@ class HabitQuestViewModel(
                 socialNotifs = socialNotifs,
                 quietStart = quietStart,
                 quietEnd = quietEnd
-            ).onSuccess { _snackbarMessage.value = "Privacy & notification preferences saved." }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Failed to save preferences." }
+            ).onSuccess {
+                prefsManager.saveReminderConfigSnapshot(
+                    ReminderRuntimeConfig(
+                        habitRemindersEnabled = habitReminders,
+                        taskRemindersEnabled = taskReminders,
+                        quietHoursStart = quietStart,
+                        quietHoursEnd = quietEnd
+                    )
+                )
+                _snackbarMessage.value = "Reminder & privacy settings saved."
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Failed to save preferences."
+            }
         }
     }
 
@@ -856,7 +1677,7 @@ class HabitQuestViewModel(
         viewModelScope.launch {
             engine1.setDeactivated(deactivated)
                 .onSuccess {
-                    _snackbarMessage.value = if (deactivated) "Account paused/deactivated." else "Account reactivated!"
+                    _snackbarMessage.value = if (deactivated) "Account paused." else "Account reactivated!"
                 }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Operation failed." }
         }
@@ -878,9 +1699,389 @@ class HabitQuestViewModel(
                 collegeId = college.id,
                 collegeName = college.name,
                 reason = reason
-            ).onSuccess { _snackbarMessage.value = "Organiser application sent for admin verification." }
+            ).onSuccess { _snackbarMessage.value = "Organiser application submitted for review." }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Application failed." }
         }
+    }
+
+    fun clearLocalRemindersAndCache() {
+        viewModelScope.launch {
+            val schedules = prefsManager.getReminderSchedulesSnapshot()
+            schedules.forEach { ReminderEngine.cancelReminder(appContext, it.itemId) }
+            prefsManager.clearReminderSchedules()
+            _snackbarMessage.value = if (schedules.isEmpty()) {
+                "No scheduled local reminders to clear."
+            } else {
+                "Cleared ${schedules.size} scheduled reminder(s)."
+            }
+        }
+    }
+
+    fun deleteAccountPermanently(
+        activityContext: Context,
+        credentialManager: CredentialManager
+    ) {
+        if (_isDeletingAccount.value) return
+        viewModelScope.launch {
+            _isDeletingAccount.value = true
+            val reauthResult = reauthenticateWithGoogle(activityContext, credentialManager)
+            if (reauthResult.isFailure) {
+                _snackbarMessage.value = reauthResult.exceptionOrNull()?.localizedMessage
+                    ?: "Verification failed. Account was not deleted."
+                _isDeletingAccount.value = false
+                return@launch
+            }
+
+            withContext(NonCancellable) {
+                stopFocusTimerAndAudio()
+                val schedules = runCatching { prefsManager.getReminderSchedulesSnapshot() }.getOrDefault(emptyList())
+                schedules.forEach { ReminderEngine.cancelReminder(appContext, it.itemId) }
+
+                val purgeResult = engine1.purgeUserAccountData(currentUserId)
+                if (purgeResult.isFailure) {
+                    _snackbarMessage.value = purgeResult.exceptionOrNull()?.localizedMessage
+                        ?: "Could not delete all cloud data. Please try again."
+                    _isDeletingAccount.value = false
+                    return@withContext
+                }
+
+                runCatching { prefsManager.clearAllPreferences() }
+                runCatching { WidgetSnapshotStore.clearOnSignOut(appContext) }
+                runCatching { auth.currentUser?.delete()?.await() }
+                runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
+                auth.signOut()
+                _isDeletingAccount.value = false
+            }
+        }
+    }
+
+    // --- FOCUS TIMER, CONTINUOUS MUSIC & COMPLETION CHIMES ---
+
+    fun selectFocusPresetSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(5, 12 * 3600)
+        focusTickerJob?.cancel()
+        ambientPlayer.stopAll()
+        ReminderEngine.cancelFocusTimerAlarm(appContext)
+        _focusTimerState.value = _focusTimerState.value.copy(
+            totalSeconds = clamped,
+            remainingSeconds = clamped,
+            isRunning = false,
+            isCompleted = false,
+            isAlarmRinging = false,
+            isPreviewingMusic = false
+        )
+    }
+
+    fun addFocusMinutes(minutes: Int) {
+        val delta = minutes * 60
+        if (delta <= 0) return
+        val current = _focusTimerState.value
+        val nextTotal = (current.totalSeconds + delta).coerceAtMost(12 * 3600)
+        val nextRemaining = (current.remainingSeconds + delta).coerceAtMost(12 * 3600)
+        _focusTimerState.value = current.copy(
+            totalSeconds = nextTotal,
+            remainingSeconds = nextRemaining,
+            isCompleted = false,
+            isAlarmRinging = false
+        )
+        if (current.isRunning) {
+            focusEndElapsedMillis = SystemClock.elapsedRealtime() + nextRemaining * 1000L
+            val sessionName = resolveSessionLabel(current)
+            ReminderEngine.scheduleFocusTimerAlarm(
+                context = appContext,
+                triggerAtMillis = System.currentTimeMillis() + nextRemaining * 1000L,
+                title = "Time's Up · $sessionName",
+                body = "Timer finished."
+            )
+        }
+    }
+
+    fun applyCustomFocusDuration(hours: Int, minutes: Int, seconds: Int) {
+        val rawTotal = hours.coerceIn(0, 12) * 3600 +
+            minutes.coerceIn(0, 59) * 60 +
+            seconds.coerceIn(0, 59)
+        val total = rawTotal.coerceIn(5, 12 * 3600)
+        if (rawTotal < 5) {
+            _snackbarMessage.value = "Minimum duration is 5s."
+        }
+        focusTickerJob?.cancel()
+        ambientPlayer.stopAll()
+        ReminderEngine.cancelFocusTimerAlarm(appContext)
+        _focusTimerState.value = _focusTimerState.value.copy(
+            totalSeconds = total,
+            remainingSeconds = total,
+            isRunning = false,
+            isCompleted = false,
+            isAlarmRinging = false,
+            isPreviewingMusic = false
+        )
+    }
+
+    fun setCustomFocusLabel(label: String) {
+        _focusTimerState.value = _focusTimerState.value.copy(
+            customLabel = label.take(50)
+        )
+    }
+
+    fun setLinkedFocusItem(title: String?) {
+        _focusTimerState.value = _focusTimerState.value.copy(linkedItemTitle = title)
+    }
+
+    fun selectFocusTrack(track: FocusTrack) {
+        val current = _focusTimerState.value
+        _focusTimerState.value = current.copy(
+            focusTrack = track,
+            isAlarmRinging = false
+        )
+        if (current.isRunning) {
+            if (track == FocusTrack.OFF) {
+                ambientPlayer.stopFocusTrack()
+            } else {
+                ambientPlayer.startFocusTrack(
+                    scope = viewModelScope,
+                    track = track,
+                    volume = current.focusVolume
+                )
+            }
+        } else if (current.isPreviewingMusic) {
+            if (track == FocusTrack.OFF) {
+                ambientPlayer.stopFocusTrack()
+                _focusTimerState.value = _focusTimerState.value.copy(isPreviewingMusic = false)
+            } else {
+                ambientPlayer.startFocusTrack(
+                    scope = viewModelScope,
+                    track = track,
+                    volume = current.focusVolume,
+                    maxDurationMs = 6000L,
+                    onFinished = {
+                        _focusTimerState.value = _focusTimerState.value.copy(isPreviewingMusic = false)
+                    }
+                )
+            }
+        }
+    }
+
+    fun setFocusMusicVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        ambientPlayer.setFocusVolume(clamped)
+        _focusTimerState.value = _focusTimerState.value.copy(focusVolume = clamped)
+    }
+
+    fun togglePreviewFocusTrack() {
+        val current = _focusTimerState.value
+        if (current.isRunning) return
+        if (current.focusTrack == FocusTrack.OFF) {
+            _snackbarMessage.value = "Select a track first."
+            return
+        }
+        if (current.isPreviewingMusic) {
+            ambientPlayer.stopFocusTrack()
+            _focusTimerState.value = current.copy(isPreviewingMusic = false)
+        } else {
+            _focusTimerState.value = current.copy(isPreviewingMusic = true, isAlarmRinging = false)
+            ambientPlayer.startFocusTrack(
+                scope = viewModelScope,
+                track = current.focusTrack,
+                volume = current.focusVolume,
+                maxDurationMs = 6000L,
+                onFinished = {
+                    _focusTimerState.value = _focusTimerState.value.copy(isPreviewingMusic = false)
+                }
+            )
+        }
+    }
+
+    fun selectCompletionChime(chime: CompletionChime) {
+        ambientPlayer.stopCompletionReminder()
+        _focusTimerState.value = _focusTimerState.value.copy(
+            completionChime = chime,
+            isAlarmRinging = false
+        )
+    }
+
+    fun previewCompletionChime() {
+        val current = _focusTimerState.value
+        if (current.completionChime == CompletionChime.SILENT) {
+            _snackbarMessage.value = "End sound is Silent."
+            return
+        }
+        _focusTimerState.value = current.copy(isAlarmRinging = true, isPreviewingMusic = false)
+        ambientPlayer.playCompletionReminder(
+            context = appContext,
+            scope = viewModelScope,
+            chime = current.completionChime,
+            onFinished = {
+                val latest = _focusTimerState.value
+                _focusTimerState.value = latest.copy(isAlarmRinging = false)
+                if (latest.isRunning && latest.focusTrack != FocusTrack.OFF) {
+                    ambientPlayer.startFocusTrack(
+                        scope = viewModelScope,
+                        track = latest.focusTrack,
+                        volume = latest.focusVolume
+                    )
+                }
+            }
+        )
+    }
+
+    fun stopCompletionAlarm() {
+        ambientPlayer.stopCompletionReminder()
+        _focusTimerState.value = _focusTimerState.value.copy(isAlarmRinging = false)
+    }
+
+    fun syncFocusTimerClockOnResume() {
+        val current = _focusTimerState.value
+        if (!current.isRunning || focusEndElapsedMillis <= 0L) return
+        val remaining = ((focusEndElapsedMillis - SystemClock.elapsedRealtime() + 999L) / 1000L)
+            .toInt()
+            .coerceAtLeast(0)
+        if (remaining <= 0) {
+            completeFocusTimerSession()
+        } else {
+            _focusTimerState.value = current.copy(remainingSeconds = remaining)
+        }
+    }
+
+    fun toggleFocusRunning() {
+        val current = _focusTimerState.value
+        ambientPlayer.stopCompletionReminder()
+
+        if (current.isRunning) {
+            focusTickerJob?.cancel()
+            ambientPlayer.stopFocusTrack()
+            ReminderEngine.cancelFocusTimerAlarm(appContext)
+            _focusTimerState.value = current.copy(
+                isRunning = false,
+                isAlarmRinging = false,
+                isPreviewingMusic = false
+            )
+            return
+        }
+
+        val startRemaining = if (current.isCompleted || current.remainingSeconds <= 0) {
+            current.totalSeconds
+        } else {
+            current.remainingSeconds
+        }
+
+        focusEndElapsedMillis = SystemClock.elapsedRealtime() + startRemaining * 1000L
+        val sessionName = resolveSessionLabel(current)
+        ReminderEngine.scheduleFocusTimerAlarm(
+            context = appContext,
+            triggerAtMillis = System.currentTimeMillis() + startRemaining * 1000L,
+            title = "Time's Up · $sessionName",
+            body = "Timer finished."
+        )
+
+        _focusTimerState.value = current.copy(
+            remainingSeconds = startRemaining,
+            isRunning = true,
+            isCompleted = false,
+            isAlarmRinging = false,
+            isPreviewingMusic = false
+        )
+
+        if (current.focusTrack != FocusTrack.OFF) {
+            ambientPlayer.startFocusTrack(
+                scope = viewModelScope,
+                track = current.focusTrack,
+                volume = current.focusVolume
+            )
+        } else {
+            ambientPlayer.stopFocusTrack()
+        }
+
+        focusTickerJob?.cancel()
+        focusTickerJob = viewModelScope.launch {
+            while (_focusTimerState.value.isRunning) {
+                delay(250L)
+                val latest = _focusTimerState.value
+                if (!latest.isRunning) break
+                val next = ((focusEndElapsedMillis - SystemClock.elapsedRealtime() + 999L) / 1000L)
+                    .toInt()
+                    .coerceAtLeast(0)
+                if (next == 0) {
+                    completeFocusTimerSession()
+                    break
+                } else if (next != latest.remainingSeconds) {
+                    _focusTimerState.value = latest.copy(remainingSeconds = next)
+                }
+            }
+        }
+    }
+
+    private fun completeFocusTimerSession() {
+        focusTickerJob?.cancel()
+        ambientPlayer.stopFocusTrack()
+        ReminderEngine.cancelFocusTimerAlarm(appContext)
+        val latest = _focusTimerState.value
+        val sessionName = resolveSessionLabel(latest)
+        val modeTitle = "Time's Up · $sessionName"
+        val isAudible = latest.completionChime != CompletionChime.SILENT
+
+        _focusTimerState.value = latest.copy(
+            remainingSeconds = 0,
+            isRunning = false,
+            isCompleted = true,
+            isAlarmRinging = isAudible,
+            isPreviewingMusic = false,
+            completedSessionsToday = latest.completedSessionsToday + 1
+        )
+        if (isAudible) {
+            ambientPlayer.playCompletionReminder(
+                context = appContext,
+                scope = viewModelScope,
+                chime = latest.completionChime,
+                onFinished = {
+                    _focusTimerState.value = _focusTimerState.value.copy(isAlarmRinging = false)
+                }
+            )
+        }
+        ReminderEngine.postNotification(
+            context = appContext,
+            notificationId = 9200,
+            channelId = ReminderEngine.CHANNEL_FOCUS,
+            title = modeTitle,
+            body = "Timer finished.",
+            launchTarget = HabitQuestWidgetProvider.TARGET_FOCUS,
+            silent = !isAudible
+        )
+        _snackbarMessage.value = "$modeTitle!"
+    }
+
+    private fun resolveSessionLabel(state: FocusTimerUiState): String {
+        val custom = state.customLabel.trim()
+        if (custom.isNotBlank()) return custom
+        val linked = state.linkedItemTitle?.trim().orEmpty()
+        if (linked.isNotBlank()) return linked
+        return "Focus Session"
+    }
+
+    fun resetFocusTimer() {
+        focusTickerJob?.cancel()
+        ambientPlayer.stopAll()
+        ReminderEngine.cancelFocusTimerAlarm(appContext)
+        val current = _focusTimerState.value
+        _focusTimerState.value = current.copy(
+            remainingSeconds = current.totalSeconds,
+            isRunning = false,
+            isCompleted = false,
+            isAlarmRinging = false,
+            isPreviewingMusic = false
+        )
+    }
+
+    fun stopFocusTimerAndAudio() {
+        focusTickerJob?.cancel()
+        ambientPlayer.stopAll()
+        ReminderEngine.cancelFocusTimerAlarm(appContext)
+        _focusTimerState.value = FocusTimerUiState()
+    }
+
+    override fun onCleared() {
+        focusTickerJob?.cancel()
+        ambientPlayer.stopAll()
+        super.onCleared()
     }
 
     fun exportPersonalData() {
@@ -901,13 +2102,21 @@ class HabitQuestViewModel(
             _adminConsoleState.value = UiState.Loading
             val queueRes = engine4.loadAdminQueue()
             val logsRes = engine4.loadAuditLogs()
+            val challengesRes = engine3.loadAllChallengesForAdmin()
+            val usersRes = engine1.loadAllUsersForAdmin()
+            val campusReqsRes = engine3.loadCampusRequestsForAdmin()
+            val collegesRes = engine3.loadVerifiedCollegesForAdmin()
             if (queueRes.isSuccess) {
                 val (reqs, reps) = queueRes.getOrThrow()
                 _adminConsoleState.value = UiState.Success(
                     AdminConsoleData(
-                        organiserRequests = reqs,
-                        reports = reps,
-                        auditLogs = logsRes.getOrDefault(emptyList())
+                        organiserRequests = reqs.sortedByDescending { it.status == "PENDING" },
+                        campusRequests = campusReqsRes.getOrDefault(emptyList()).sortedByDescending { it.status == "PENDING" },
+                        verifiedColleges = collegesRes.getOrDefault(emptyList()),
+                        reports = reps.sortedByDescending { it.status == "OPEN" },
+                        auditLogs = logsRes.getOrDefault(emptyList()),
+                        allChallenges = challengesRes.getOrDefault(emptyList()),
+                        allUsers = usersRes.getOrDefault(emptyList())
                     )
                 )
             } else {
@@ -922,10 +2131,36 @@ class HabitQuestViewModel(
         viewModelScope.launch {
             engine4.approveOrganiserRequest(req, approve)
                 .onSuccess {
-                    _snackbarMessage.value = if (approve) "Organiser approved & logged!" else "Request rejected & logged."
+                    _snackbarMessage.value = if (approve) "Organiser approved." else "Request declined."
                     loadAdminConsole()
                 }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Review failed." }
+        }
+    }
+
+    fun adminReviewCampusRequest(req: CampusVerificationRequest, approve: Boolean) {
+        viewModelScope.launch {
+            engine3.adminReviewCampusRequest(req, approve)
+                .onSuccess {
+                    _snackbarMessage.value = if (approve) {
+                        "Verified & published ${req.collegeName}!"
+                    } else {
+                        "Rejected campus request."
+                    }
+                    loadAdminConsole()
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Campus verification failed." }
+        }
+    }
+
+    fun adminDeleteVerifiedCollege(college: CollegeCommunity) {
+        viewModelScope.launch {
+            engine3.adminDeleteVerifiedCollege(college.id, college.name)
+                .onSuccess {
+                    _snackbarMessage.value = "Removed ${college.name}."
+                    loadAdminConsole()
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not remove campus." }
         }
     }
 
@@ -933,10 +2168,93 @@ class HabitQuestViewModel(
         viewModelScope.launch {
             engine4.resolveReport(report, status, note)
                 .onSuccess {
-                    _snackbarMessage.value = "Report marked $status & audit logged."
+                    _snackbarMessage.value = "Issue report marked $status."
                     loadAdminConsole()
                 }
                 .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Resolution failed." }
+        }
+    }
+
+    fun adminCreatePlatformChallenge(
+        title: String,
+        description: String,
+        category: String,
+        targetValue: Long,
+        unit: String,
+        durationDays: Long,
+        xpReward: Long,
+        coinReward: Long,
+        rulesSummary: String,
+        officialCollege: Boolean
+    ) {
+        viewModelScope.launch {
+            engine3.adminCreatePlatformChallenge(
+                title = title,
+                description = description,
+                category = category,
+                targetValue = targetValue,
+                unit = unit,
+                durationDays = durationDays,
+                xpReward = xpReward,
+                coinReward = coinReward,
+                rulesSummary = rulesSummary,
+                officialCollege = officialCollege
+            ).onSuccess {
+                _snackbarMessage.value = "Challenge \"$title\" published."
+                loadAdminConsole()
+            }.onFailure {
+                _snackbarMessage.value = it.localizedMessage ?: "Failed to create challenge."
+            }
+        }
+    }
+
+    fun adminTogglePlatformChallenge(challenge: Challenge, makePlatform: Boolean) {
+        viewModelScope.launch {
+            engine3.adminSetChallengePlatformStatus(challenge, makePlatform)
+                .onSuccess {
+                    _snackbarMessage.value = if (makePlatform) {
+                        "\"${challenge.title}\" marked Official."
+                    } else {
+                        "\"${challenge.title}\" moved to Community."
+                    }
+                    loadAdminConsole()
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Update failed." }
+        }
+    }
+
+    fun adminSetChallengeModeration(challenge: Challenge, moderationStatus: String, visibility: String) {
+        viewModelScope.launch {
+            engine3.adminUpdateChallengeModeration(challenge, moderationStatus, visibility)
+                .onSuccess {
+                    _snackbarMessage.value = "Challenge updated to $moderationStatus."
+                    loadAdminConsole()
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Moderation failed." }
+        }
+    }
+
+    fun adminUpdateUserRole(targetUser: UserProfile, newRole: UserRole) {
+        viewModelScope.launch {
+            engine4.adminUpdateUserRole(targetUser, newRole.name)
+                .onSuccess {
+                    _snackbarMessage.value = "${targetUser.displayName} is now ${newRole.name.lowercase()}."
+                    loadAdminConsole()
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Role update failed." }
+        }
+    }
+
+    fun adminAddVerifiedCollege(name: String, city: String, departmentsCsv: String, hostelsCsv: String) {
+        viewModelScope.launch {
+            val depts = departmentsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            val hostels = hostelsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            engine3.adminCreateVerifiedCollege(name, city, depts, hostels)
+                .onSuccess {
+                    _snackbarMessage.value = "Verified campus \"$name\" added!"
+                    loadAdminConsole()
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not add college." }
         }
     }
 }

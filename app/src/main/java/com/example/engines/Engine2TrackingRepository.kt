@@ -6,7 +6,7 @@ import com.example.domain.model.CheckInStatus
 import com.example.domain.model.HabitCheckIn
 import com.example.domain.model.HabitDifficulty
 import com.example.domain.model.HabitItem
-import com.example.domain.model.HabitRoutine
+import com.example.domain.model.HabitType
 import com.example.domain.model.PriorityLevel
 import com.example.domain.model.ScheduleType
 import com.example.domain.model.TaskItem
@@ -47,16 +47,43 @@ class Engine2TrackingRepository(
             ?: throw IllegalStateException("User must be signed in with Google.")
 
     companion object {
+        const val CONFIRMATION_WINDOW_MILLIS = 10L * 60L * 1000L
+
+        enum class HabitWindowPhase {
+            UPCOMING,
+            IN_PROGRESS,
+            AWAITING_CONFIRMATION,
+            EXPIRED
+        }
+
         private val dateFormat = ThreadLocal.withInitial {
             SimpleDateFormat("yyyy-MM-dd", Locale.US)
         }
 
         fun todayDateKey(): String = dateFormat.get()!!.format(Date())
 
+        fun dateKeyForMillis(millis: Long): String = dateFormat.get()!!.format(Date(millis))
+
         fun dateKeyDaysAgo(daysAgo: Int): String {
             val cal = Calendar.getInstance()
             cal.add(Calendar.DAY_OF_YEAR, -daysAgo)
             return dateFormat.get()!!.format(cal.time)
+        }
+
+        fun currentWeekSundayToSaturday(todayKey: String = todayDateKey()): List<Triple<String, String, String>> {
+            val cal = Calendar.getInstance()
+            val parsed = runCatching { dateFormat.get()!!.parse(todayKey) }.getOrNull()
+            if (parsed != null) cal.time = parsed
+            val dow = cal.get(Calendar.DAY_OF_WEEK) // Sun=1 .. Sat=7
+            cal.add(Calendar.DAY_OF_YEAR, -(dow - Calendar.SUNDAY))
+            val dayLabels = listOf("S", "M", "T", "W", "T", "F", "S")
+            val numFmt = SimpleDateFormat("d", Locale.US)
+            return (0..6).map { offset ->
+                val dk = dateFormat.get()!!.format(cal.time)
+                val dayNum = numFmt.format(cal.time)
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+                Triple(dk, dayLabels[offset], dayNum)
+            }
         }
 
         fun dayOfWeekIso(dateKey: String = todayDateKey()): Long {
@@ -65,6 +92,149 @@ class Engine2TrackingRepository(
             if (parsed != null) cal.time = parsed
             val dow = cal.get(Calendar.DAY_OF_WEEK) // Sun=1..Sat=7
             return if (dow == Calendar.SUNDAY) 7L else (dow - 1L) // Mon=1..Sun=7
+        }
+
+        fun effectiveStartMinuteOfDay(habit: HabitItem): Int {
+            val raw = habit.startMinuteOfDay
+            return if (raw in 0L..1439L) raw.toInt() else 9 * 60
+        }
+
+        fun effectiveEndMinuteOfDay(habit: HabitItem): Int {
+            val start = effectiveStartMinuteOfDay(habit)
+            val raw = habit.endMinuteOfDay
+            return if (raw in 1L..1440L && raw > start) raw.toInt() else (start + 60).coerceAtMost(1440)
+        }
+
+        fun formatMinuteOfDay(minuteOfDay: Int): String {
+            val clamped = minuteOfDay.coerceIn(0, 1440)
+            val normalized = if (clamped == 1440) 0 else clamped
+            val h24 = normalized / 60
+            val m = normalized % 60
+            val period = if (h24 >= 12) "PM" else "AM"
+            val h12 = when {
+                h24 == 0 -> 12
+                h24 > 12 -> h24 - 12
+                else -> h24
+            }
+            return String.format(Locale.US, "%d:%02d %s", h12, m, period)
+        }
+
+        fun effectiveHabitType(habit: HabitItem): HabitType {
+            return if (habit.habitType == HabitType.MEASURABLE.name || habit.targetValue > 1L) {
+                HabitType.MEASURABLE
+            } else {
+                HabitType.YES_NO
+            }
+        }
+
+        fun formatWindowLabel(habit: HabitItem): String {
+            if (habit.anytimeToday) return "Anytime today"
+            val start = effectiveStartMinuteOfDay(habit)
+            val end = effectiveEndMinuteOfDay(habit)
+            return "${formatMinuteOfDay(start)} – ${formatMinuteOfDay(end)}"
+        }
+
+        fun formatScheduleLabel(habit: HabitItem): String {
+            return when (ScheduleType.fromRaw(habit.scheduleType)) {
+                ScheduleType.DAILY -> "Every day"
+                ScheduleType.FLEX_WEEKLY -> "${habit.weeklyTargetCount.coerceIn(1L, 7L)}x / week"
+                ScheduleType.WEEKLY_DAYS -> {
+                    if (habit.scheduledDays.size >= 7 || habit.scheduledDays.isEmpty()) {
+                        "Every day"
+                    } else {
+                        val names = mapOf(
+                            7L to "Sun", 1L to "Mon", 2L to "Tue", 3L to "Wed",
+                            4L to "Thu", 5L to "Fri", 6L to "Sat"
+                        )
+                        listOf(7L, 1L, 2L, 3L, 4L, 5L, 6L)
+                            .filter { it in habit.scheduledDays }
+                            .mapNotNull { names[it] }
+                            .joinToString(", ")
+                    }
+                }
+            }
+        }
+
+        fun computeCheckInStatus(
+            habit: HabitItem,
+            newLoggedValue: Long,
+            markRestDay: Boolean = false,
+            markMissed: Boolean = false,
+            confirmAtMostDone: Boolean = false
+        ): CheckInStatus {
+            val safeValue = if (markMissed) 0L else newLoggedValue.coerceIn(0L, 100000L)
+            return when {
+                markMissed -> CheckInStatus.MISSED
+                markRestDay -> CheckInStatus.REST_DAY
+                habit.reduceGoal -> {
+                    when {
+                        safeValue > habit.targetValue -> CheckInStatus.MISSED
+                        confirmAtMostDone || effectiveHabitType(habit) == HabitType.YES_NO -> CheckInStatus.COMPLETED
+                        else -> CheckInStatus.PARTIAL
+                    }
+                }
+                safeValue >= habit.minCompletionValue -> CheckInStatus.COMPLETED
+                safeValue > 0L -> CheckInStatus.PARTIAL
+                else -> CheckInStatus.PENDING
+            }
+        }
+
+        fun windowBoundsMillisForDate(habit: HabitItem, dateKey: String): Pair<Long, Long> {
+            val baseCal = Calendar.getInstance()
+            val parsed = runCatching { dateFormat.get()!!.parse(dateKey) }.getOrNull()
+            if (parsed != null) baseCal.time = parsed
+            baseCal.set(Calendar.HOUR_OF_DAY, 0)
+            baseCal.set(Calendar.MINUTE, 0)
+            baseCal.set(Calendar.SECOND, 0)
+            baseCal.set(Calendar.MILLISECOND, 0)
+            val dayStartMillis = baseCal.timeInMillis
+            val startMin = effectiveStartMinuteOfDay(habit)
+            val endMin = effectiveEndMinuteOfDay(habit)
+            return (dayStartMillis + startMin * 60_000L) to (dayStartMillis + endMin * 60_000L)
+        }
+
+        fun effectiveStartMinuteOfDay(task: TaskItem): Int {
+            val raw = task.startMinuteOfDay
+            return if (raw in 0L..1439L) raw.toInt() else 10 * 60
+        }
+
+        fun effectiveEndMinuteOfDay(task: TaskItem): Int {
+            val start = effectiveStartMinuteOfDay(task)
+            val raw = task.endMinuteOfDay
+            return if (raw in 1L..1440L && raw > start) raw.toInt() else (start + 60).coerceAtMost(1440)
+        }
+
+        fun formatTaskWindowLabel(task: TaskItem): String {
+            val start = effectiveStartMinuteOfDay(task)
+            val end = effectiveEndMinuteOfDay(task)
+            return "${formatMinuteOfDay(start)} – ${formatMinuteOfDay(end)}"
+        }
+
+        fun taskWindowBoundsMillis(task: TaskItem): Pair<Long, Long> {
+            val dateKey = dateKeyForMillis(task.dueDateMillis)
+            val baseCal = Calendar.getInstance()
+            val parsed = runCatching { dateFormat.get()!!.parse(dateKey) }.getOrNull()
+            if (parsed != null) baseCal.time = parsed
+            baseCal.set(Calendar.HOUR_OF_DAY, 0)
+            baseCal.set(Calendar.MINUTE, 0)
+            baseCal.set(Calendar.SECOND, 0)
+            baseCal.set(Calendar.MILLISECOND, 0)
+            val dayStartMillis = baseCal.timeInMillis
+            val startMin = effectiveStartMinuteOfDay(task)
+            val endMin = effectiveEndMinuteOfDay(task)
+            return (dayStartMillis + startMin * 60_000L) to (dayStartMillis + endMin * 60_000L)
+        }
+
+        fun isTaskScheduledForDate(task: TaskItem, dateKey: String): Boolean =
+            dateKeyForMillis(task.dueDateMillis) == dateKey
+
+        fun windowPhaseAt(startMillis: Long, endMillis: Long, nowMillis: Long): HabitWindowPhase {
+            return when {
+                nowMillis < startMillis -> HabitWindowPhase.UPCOMING
+                nowMillis < endMillis -> HabitWindowPhase.IN_PROGRESS
+                nowMillis <= endMillis + CONFIRMATION_WINDOW_MILLIS -> HabitWindowPhase.AWAITING_CONFIRMATION
+                else -> HabitWindowPhase.EXPIRED
+            }
         }
 
         fun isHabitScheduledForDate(habit: HabitItem, dateKey: String): Boolean {
@@ -142,21 +312,6 @@ class Engine2TrackingRepository(
             }
     }
 
-    fun observeRoutines(userId: String): Flow<List<HabitRoutine>> = flow {
-        val path = "users/$userId/routines"
-        db.collection("users").document(userId).collection("routines")
-            .snapshots()
-            .catch { error ->
-                val fsError = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
-                if (fsError == null && error is CancellationException) throw error
-                if (auth.currentUser?.uid == userId) handleFirestoreError(fsError ?: error, OperationType.LIST, path)
-                throw error
-            }
-            .collect { snap ->
-                emit(snap.toObjects(HabitRoutine::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
-            }
-    }
-
     fun observeCheckIns(userId: String): Flow<List<HabitCheckIn>> = flow {
         val path = "users/$userId/checkins"
         db.collection("users").document(userId).collection("checkins")
@@ -180,12 +335,16 @@ class Engine2TrackingRepository(
         category: String,
         priority: PriorityLevel,
         dueDateMillis: Long,
-        subtasks: List<String>
+        subtasks: List<String>,
+        startMinuteOfDay: Long = 10 * 60L,
+        endMinuteOfDay: Long = 11 * 60L
     ): Result<String> {
         val path = "users/${auth.currentUser?.uid ?: "unauth"}/tasks"
         return try {
             val uid = requireUserId()
             require(title.trim().length in 1..120) { "Task title must be 1-120 characters." }
+            val safeStart = startMinuteOfDay.coerceIn(0L, 1425L)
+            val safeEnd = endMinuteOfDay.coerceIn(safeStart + 15L, 1440L)
             val docRef = db.collection("users").document(uid).collection("tasks").document()
             val payload = mapOf(
                 "userId" to uid,
@@ -194,7 +353,10 @@ class Engine2TrackingRepository(
                 "category" to category.ifBlank { "Study" }.take(40),
                 "priority" to priority.name,
                 "dueDateMillis" to dueDateMillis.coerceAtLeast(0L),
+                "startMinuteOfDay" to safeStart,
+                "endMinuteOfDay" to safeEnd,
                 "completed" to false,
+                "missed" to false,
                 "subtasks" to subtasks.map { it.trim() }.filter { it.isNotEmpty() }.take(20),
                 "completedSubtasks" to emptyList<String>(),
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -217,6 +379,7 @@ class Engine2TrackingRepository(
             require(task.id.isNotBlank()) { "Invalid task ID" }
             val updates = mutableMapOf<String, Any>(
                 "completed" to completed,
+                "missed" to false,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (completed) {
@@ -224,6 +387,28 @@ class Engine2TrackingRepository(
             }
             db.collection("users").document(uid).collection("tasks").document(task.id)
                 .update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markTaskMissed(task: TaskItem): Result<Unit> {
+        val path = "users/${auth.currentUser?.uid ?: "unauth"}/tasks/${task.id}"
+        return try {
+            val uid = requireUserId()
+            require(task.id.isNotBlank()) { "Invalid task ID" }
+            db.collection("users").document(uid).collection("tasks").document(task.id)
+                .update(
+                    mapOf(
+                        "completed" to false,
+                        "missed" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -263,6 +448,48 @@ class Engine2TrackingRepository(
                 .update(
                     mapOf(
                         "dueDateMillis" to newDueDateMillis.coerceAtLeast(0L),
+                        "missed" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTask(
+        taskId: String,
+        title: String,
+        notes: String,
+        category: String,
+        priority: PriorityLevel,
+        dueDateMillis: Long,
+        subtasks: List<String>,
+        startMinuteOfDay: Long,
+        endMinuteOfDay: Long
+    ): Result<Unit> {
+        val path = "users/${auth.currentUser?.uid ?: "unauth"}/tasks/$taskId"
+        return try {
+            val uid = requireUserId()
+            require(title.trim().length in 1..120) { "Task title must be 1-120 characters." }
+            val safeStart = startMinuteOfDay.coerceIn(0L, 1425L)
+            val safeEnd = endMinuteOfDay.coerceIn(safeStart + 15L, 1440L)
+            db.collection("users").document(uid).collection("tasks").document(taskId)
+                .update(
+                    mapOf(
+                        "title" to title.trim().take(120),
+                        "notes" to notes.trim().take(1000),
+                        "category" to category.ifBlank { "Study" }.take(40),
+                        "priority" to priority.name,
+                        "dueDateMillis" to dueDateMillis.coerceAtLeast(0L),
+                        "startMinuteOfDay" to safeStart,
+                        "endMinuteOfDay" to safeEnd,
+                        "subtasks" to subtasks.map { it.trim() }.filter { it.isNotEmpty() }.take(20),
+                        "missed" to false,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -305,15 +532,28 @@ class Engine2TrackingRepository(
         difficulty: HabitDifficulty,
         priority: PriorityLevel,
         visibility: VisibilityScope,
-        stackAfterHabitId: String = ""
+        startMinuteOfDay: Long,
+        endMinuteOfDay: Long,
+        stackAfterHabitId: String = "",
+        habitType: HabitType = HabitType.YES_NO,
+        anytimeToday: Boolean = false,
+        colorHex: String = "#22C55E",
+        promptQuestion: String = ""
     ): Result<String> {
         val path = "users/${auth.currentUser?.uid ?: "unauth"}/habits"
         return try {
             val uid = requireUserId()
             require(title.trim().length in 1..120) { "Habit title must be 1-120 characters." }
-            require(unit.trim().isNotEmpty()) { "Measurable unit is required (Rule 2)." }
-            val safeTarget = targetValue.coerceIn(1L, 100000L)
-            val safeMin = minCompletionValue.coerceIn(1L, safeTarget)
+            val safeUnit = if (habitType == HabitType.YES_NO) {
+                unit.trim().ifBlank { "check-in" }.take(30)
+            } else {
+                unit.trim().also { require(it.isNotEmpty()) { "Measurable unit is required." } }.take(30)
+            }
+            val safeTarget = if (habitType == HabitType.YES_NO) 1L else targetValue.coerceIn(1L, 100000L)
+            val safeMin = if (habitType == HabitType.YES_NO) 1L else if (reduceGoal) 1L else minCompletionValue.coerceIn(1L, safeTarget)
+            val safeStartMin = if (anytimeToday) -1L else startMinuteOfDay.coerceIn(0L, 1425L)
+            val safeEndMin = if (anytimeToday) -1L else endMinuteOfDay.coerceIn(safeStartMin + 15L, 1440L)
+            val safeColorHex = colorHex.trim().takeIf { it.startsWith("#") && it.length in 4..9 } ?: "#22C55E"
 
             val docRef = db.collection("users").document(uid).collection("habits").document()
             val payload = mapOf(
@@ -326,11 +566,17 @@ class Engine2TrackingRepository(
                 "weeklyTargetCount" to weeklyTargetCount.coerceIn(1L, 7L),
                 "targetValue" to safeTarget,
                 "minCompletionValue" to safeMin,
-                "unit" to unit.trim().take(30),
+                "unit" to safeUnit,
                 "reduceGoal" to reduceGoal,
                 "difficulty" to difficulty.name,
                 "priority" to priority.name,
                 "visibility" to visibility.name,
+                "startMinuteOfDay" to safeStartMin,
+                "endMinuteOfDay" to safeEndMin,
+                "habitType" to habitType.name,
+                "anytimeToday" to anytimeToday,
+                "colorHex" to safeColorHex,
+                "promptQuestion" to promptQuestion.trim().take(200),
                 "stackAfterHabitId" to stackAfterHabitId.take(128),
                 "paused" to false,
                 "archived" to false,
@@ -371,44 +617,80 @@ class Engine2TrackingRepository(
         }
     }
 
-    // --- HABIT ROUTINES (Rule 3: No Duplicate Completions) ---
-
-    suspend fun createRoutine(
+    suspend fun updateHabit(
+        habitId: String,
         title: String,
         description: String,
-        orderedHabitIds: List<String>,
-        reminderTime: String
-    ): Result<String> {
-        val path = "users/${auth.currentUser?.uid ?: "unauth"}/routines"
+        category: String,
+        scheduleType: ScheduleType,
+        scheduledDays: List<Long>,
+        weeklyTargetCount: Long,
+        targetValue: Long,
+        minCompletionValue: Long,
+        unit: String,
+        reduceGoal: Boolean,
+        difficulty: HabitDifficulty,
+        priority: PriorityLevel,
+        startMinuteOfDay: Long,
+        endMinuteOfDay: Long,
+        habitType: HabitType,
+        anytimeToday: Boolean,
+        colorHex: String,
+        promptQuestion: String
+    ): Result<Unit> {
+        val path = "users/${auth.currentUser?.uid ?: "unauth"}/habits/$habitId"
         return try {
             val uid = requireUserId()
-            require(title.trim().length in 1..100) { "Routine title must be 1-100 characters." }
-            val docRef = db.collection("users").document(uid).collection("routines").document()
-            docRef.set(
-                mapOf(
-                    "userId" to uid,
-                    "title" to title.trim().take(100),
-                    "description" to description.trim().take(300),
-                    "orderedHabitIds" to orderedHabitIds.distinct().take(20),
-                    "reminderTime" to reminderTime.take(20),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(docRef.id)
+            require(title.trim().length in 1..120) { "Habit title must be 1-120 characters." }
+            val safeUnit = if (habitType == HabitType.YES_NO) {
+                unit.trim().ifBlank { "check-in" }.take(30)
+            } else {
+                unit.trim().also { require(it.isNotEmpty()) { "Measurable unit is required." } }.take(30)
+            }
+            val safeTarget = if (habitType == HabitType.YES_NO) 1L else targetValue.coerceIn(1L, 100000L)
+            val safeMin = if (habitType == HabitType.YES_NO) 1L else if (reduceGoal) 1L else minCompletionValue.coerceIn(1L, safeTarget)
+            val safeStartMin = if (anytimeToday) -1L else startMinuteOfDay.coerceIn(0L, 1425L)
+            val safeEndMin = if (anytimeToday) -1L else endMinuteOfDay.coerceIn(safeStartMin + 15L, 1440L)
+            val safeColorHex = colorHex.trim().takeIf { it.startsWith("#") && it.length in 4..9 } ?: "#22C55E"
+
+            db.collection("users").document(uid).collection("habits").document(habitId)
+                .update(
+                    mapOf(
+                        "title" to title.trim().take(120),
+                        "description" to description.trim().take(400),
+                        "category" to category.ifBlank { "Study" }.take(40),
+                        "scheduleType" to scheduleType.name,
+                        "scheduledDays" to scheduledDays.take(7),
+                        "weeklyTargetCount" to weeklyTargetCount.coerceIn(1L, 7L),
+                        "targetValue" to safeTarget,
+                        "minCompletionValue" to safeMin,
+                        "unit" to safeUnit,
+                        "reduceGoal" to reduceGoal,
+                        "difficulty" to difficulty.name,
+                        "priority" to priority.name,
+                        "startMinuteOfDay" to safeStartMin,
+                        "endMinuteOfDay" to safeEndMin,
+                        "habitType" to habitType.name,
+                        "anytimeToday" to anytimeToday,
+                        "colorHex" to safeColorHex,
+                        "promptQuestion" to promptQuestion.trim().take(200),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
 
-    suspend fun deleteRoutine(routineId: String): Result<Unit> {
-        val path = "users/${auth.currentUser?.uid ?: "unauth"}/routines/$routineId"
+    suspend fun deleteHabit(habitId: String): Result<Unit> {
+        val path = "users/${auth.currentUser?.uid ?: "unauth"}/habits/$habitId"
         return try {
             val uid = requireUserId()
-            db.collection("users").document(uid).collection("routines").document(routineId).delete().await()
+            db.collection("users").document(uid).collection("habits").document(habitId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -418,7 +700,7 @@ class Engine2TrackingRepository(
         }
     }
 
-    // --- IDEMPOTENT DAILY CHECK-IN & REST-DAY HANDLER (Rules 3, 11, 13, 14) ---
+    // --- IDEMPOTENT DAILY CHECK-IN, REST-DAY & MISSED HANDLER ---
 
     suspend fun recordCheckIn(
         habit: HabitItem,
@@ -426,30 +708,33 @@ class Engine2TrackingRepository(
         newLoggedValue: Long,
         existingCheckIns: List<HabitCheckIn>,
         markRestDay: Boolean = false,
-        sourceRoutineId: String = "",
-        editNote: String = ""
+        markMissed: Boolean = false,
+        editNote: String = "",
+        confirmAtMostDone: Boolean = false
     ): Result<CheckInOutcome> {
         val checkInId = "${habit.id}_$dateKey"
         val path = "users/${auth.currentUser?.uid ?: "unauth"}/checkins/$checkInId"
         return try {
             val uid = requireUserId()
-            val safeValue = newLoggedValue.coerceIn(0L, 100000L)
-            val status = when {
-                markRestDay -> CheckInStatus.REST_DAY
-                habit.reduceGoal -> {
-                    if (safeValue <= habit.targetValue) CheckInStatus.COMPLETED else CheckInStatus.PARTIAL
-                }
-                safeValue >= habit.minCompletionValue -> CheckInStatus.COMPLETED
-                safeValue > 0L -> CheckInStatus.PARTIAL
-                else -> CheckInStatus.PENDING
-            }
+            val safeValue = if (markMissed) 0L else newLoggedValue.coerceIn(0L, 100000L)
+            val status = computeCheckInStatus(
+                habit = habit,
+                newLoggedValue = safeValue,
+                markRestDay = markRestDay,
+                markMissed = markMissed,
+                confirmAtMostDone = confirmAtMostDone
+            )
 
             val existing = existingCheckIns.firstOrNull { it.id == checkInId || (it.habitId == habit.id && it.dateKey == dateKey) }
-            val previousValue = existing?.loggedValue ?: 0L
-            val wasCompleted = existing?.status == CheckInStatus.COMPLETED.name
             val checkInRef = db.collection("users").document(uid).collection("checkins").document(checkInId)
+            val remoteSnap = if (existing == null) runCatching { checkInRef.get().await() }.getOrNull() else null
+            val remoteExists = existing != null || (remoteSnap?.exists() == true)
 
-            if (existing == null) {
+            val previousValue = existing?.loggedValue ?: remoteSnap?.getLong("loggedValue") ?: 0L
+            val wasCompleted = (existing?.status ?: remoteSnap?.getString("status")) == CheckInStatus.COMPLETED.name
+            val currentEditCount = existing?.editCount ?: remoteSnap?.getLong("editCount") ?: 0L
+
+            if (!remoteExists) {
                 val payload = mapOf(
                     "userId" to uid,
                     "habitId" to habit.id,
@@ -457,7 +742,6 @@ class Engine2TrackingRepository(
                     "loggedValue" to safeValue,
                     "targetValue" to habit.targetValue,
                     "status" to status.name,
-                    "sourceRoutineId" to sourceRoutineId.ifBlank { null },
                     "editCount" to 0L,
                     "lastEditNote" to editNote.ifBlank { null },
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -469,8 +753,7 @@ class Engine2TrackingRepository(
                     "loggedValue" to safeValue,
                     "targetValue" to habit.targetValue,
                     "status" to status.name,
-                    "sourceRoutineId" to sourceRoutineId.ifBlank { existing.sourceRoutineId.ifBlank { null } },
-                    "editCount" to (existing.editCount + 1L),
+                    "editCount" to (currentEditCount + 1L),
                     "lastEditNote" to editNote.ifBlank { "Updated log to $safeValue ${habit.unit}" }.take(200),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }

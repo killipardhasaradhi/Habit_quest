@@ -9,6 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -86,6 +87,8 @@ fun attemptAutoSignIn(
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (_: NoCredentialException) {
+            onUnauthenticated()
         } catch (_: Exception) {
             onUnauthenticated()
         }
@@ -129,6 +132,9 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google credentials found on device: ${e.message}")
+            onAuthError("No Google account found on this device. Please add a Google account in device Settings.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -154,5 +160,43 @@ fun signOutUser(
                 onSignOutComplete()
             }
         }
+    }
+}
+
+suspend fun reauthenticateWithGoogle(
+    context: Context,
+    credentialManager: CredentialManager
+): Result<Unit> {
+    val user = Firebase.auth.currentUser
+        ?: return Result.failure(IllegalStateException("No signed-in account found."))
+    val activity = context.findActivity()
+        ?: return Result.failure(IllegalStateException("Unable to verify Google account without an active screen."))
+    val clientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        return Result.failure(IllegalStateException("Google Sign-In configuration missing."))
+    }
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(signInOption)
+        .build()
+
+    return try {
+        val cred = credentialManager.getCredential(activity, request).credential
+        if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+            user.reauthenticate(GoogleAuthProvider.getCredential(token, null)).await()
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException("Unexpected Google credential response."))
+        }
+    } catch (e: GetCredentialCancellationException) {
+        Log.w("Auth", "Google re-authentication cancelled: ${e.message}", e)
+        Result.failure(IllegalStateException("Verification cancelled. Account was not deleted."))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("Auth", "Google re-authentication failed", e)
+        Result.failure(e)
     }
 }

@@ -19,3 +19,10 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Preserve Firestore POJO data models, widget snapshots, and Manifest receivers for R8 minification
+-keep class com.example.domain.model.** { *; }
+-keep class com.example.widget.** { *; }
+-keep class com.example.core.ReminderReceiver { *; }
+-keep class com.example.core.BootCompletedReceiver { *; }
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod

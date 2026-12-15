@@ -30,6 +30,12 @@ enum class ScheduleType { DAILY, WEEKLY_DAYS, FLEX_WEEKLY;
     }
 }
 
+enum class HabitType { YES_NO, MEASURABLE;
+    companion object {
+        fun fromRaw(raw: String?): HabitType = entries.firstOrNull { it.name == raw } ?: YES_NO
+    }
+}
+
 enum class HabitDifficulty { EASY, MEDIUM, HARD;
     companion object {
         fun fromRaw(raw: String?): HabitDifficulty = entries.firstOrNull { it.name == raw } ?: MEDIUM
@@ -76,6 +82,7 @@ data class UserProfile(
     val bio: String = "",
     val avatarColorHex: String = "#0D9488",
     val avatarIcon: String = "shield",
+    val avatarPhotoBase64: String = "",
     val collegeName: String = "",
     val department: String = "",
     val hostel: String = "",
@@ -122,7 +129,10 @@ data class TaskItem(
     val category: String = "Study",
     val priority: String = PriorityLevel.MEDIUM.name,
     val dueDateMillis: Long = System.currentTimeMillis(),
+    val startMinuteOfDay: Long = -1L,
+    val endMinuteOfDay: Long = -1L,
     val completed: Boolean = false,
+    val missed: Boolean = false,
     val completedAtMillis: Long? = null,
     val subtasks: List<String> = emptyList(),
     val completedSubtasks: List<String> = emptyList(),
@@ -148,7 +158,12 @@ data class HabitItem(
     val difficulty: String = HabitDifficulty.MEDIUM.name,
     val priority: String = PriorityLevel.MEDIUM.name,
     val visibility: String = VisibilityScope.PRIVATE.name,
-    val routineId: String = "",
+    val startMinuteOfDay: Long = -1L,
+    val endMinuteOfDay: Long = -1L,
+    val habitType: String = HabitType.YES_NO.name,
+    val anytimeToday: Boolean = false,
+    val colorHex: String = "#22C55E",
+    val promptQuestion: String = "",
     val stackAfterHabitId: String = "",
     val paused: Boolean = false,
     val archived: Boolean = false,
@@ -156,19 +171,6 @@ data class HabitItem(
     val bestStreak: Long = 0L,
     val startDateKey: String = "",
     val endDateKey: String = "",
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-)
-
-@Keep
-@IgnoreExtraProperties
-data class HabitRoutine(
-    @DocumentId val id: String = "",
-    val userId: String = "",
-    val title: String = "",
-    val description: String = "",
-    val orderedHabitIds: List<String> = emptyList(),
-    val reminderTime: String = "07:30",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -183,7 +185,6 @@ data class HabitCheckIn(
     val loggedValue: Long = 0L,
     val targetValue: Long = 1L,
     val status: String = CheckInStatus.PENDING.name,
-    val sourceRoutineId: String = "",
     val editCount: Long = 0L,
     val lastEditNote: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -296,6 +297,7 @@ data class StudyGroup(
     val description: String = "",
     val leaderId: String = "",
     val memberIds: List<String> = emptyList(),
+    val memberNames: Map<String, String> = emptyMap(),
     val moderatorIds: List<String> = emptyList(),
     val privacy: String = "PRIVATE",
     val inviteCode: String = "",
@@ -303,6 +305,42 @@ data class StudyGroup(
     val sharedGoalTarget: Long = 50L,
     val sharedGoalProgress: Long = 0L,
     val sharedGoalUnit: String = "sessions",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class GroupChallenge(
+    @DocumentId val id: String = "",
+    val groupId: String = "",
+    val groupLeaderId: String = "",
+    val creatorId: String = "",
+    val creatorName: String = "",
+    val title: String = "",
+    val description: String = "",
+    val targetValue: Long = 10L,
+    val unit: String = "sessions",
+    val memberIds: List<String> = emptyList(),
+    val progressByUser: Map<String, Long> = emptyMap(),
+    val memberNames: Map<String, String> = emptyMap(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CampusVerificationRequest(
+    @DocumentId val id: String = "",
+    val requesterId: String = "",
+    val requesterName: String = "",
+    val collegeName: String = "",
+    val city: String = "",
+    val departments: List<String> = emptyList(),
+    val hostels: List<String> = emptyList(),
+    val reason: String = "",
+    val status: String = "PENDING",
+    val reviewedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

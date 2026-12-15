@@ -26,7 +26,9 @@ data class AiHabitSuggestion(
     val category: String,
     val targetValue: Long,
     val unit: String,
-    val rationale: String
+    val rationale: String,
+    val suggestedStartHour: Int = 9,
+    val durationMinutes: Int = 60
 )
 
 data class AiCoachRecommendationResult(
@@ -57,7 +59,9 @@ class AiCoachRepository {
                         "category" to Schema.string(description = "One of Study, Coding, Reading, Fitness, Mindfulness, Health"),
                         "targetValue" to Schema.integer(description = "Positive integer daily target"),
                         "unit" to Schema.string(description = "Measurement unit such as minutes, pages, questions, glasses"),
-                        "rationale" to Schema.string(description = "Why this fits the student's goals and schedule")
+                        "rationale" to Schema.string(description = "Why this fits the student's goals and schedule"),
+                        "suggestedStartHour" to Schema.integer(description = "Best hour of day 0-23 to schedule this habit"),
+                        "durationMinutes" to Schema.integer(description = "Recommended time window length in minutes between 15 and 120")
                     )
                 ),
                 description = "3 recommended student habits"
@@ -89,12 +93,12 @@ class AiCoachRepository {
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
+        val message = e.message.orEmpty().lowercase()
+        if ("app check" in message || "appcheck" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+            return false
+        }
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
                 TRANSIENT_SERVER_ERROR_PHRASES.any { it in message }
         }
@@ -111,9 +115,21 @@ class AiCoachRepository {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary AI model transient error; failing over", e)
+            Log.w(TAG, "Primary AI model transient error; failing over to gemini-3.5-flash-lite", e)
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+    }
+
+    private fun extractJsonObject(raw: String): JSONObject {
+        val trimmed = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        val slice = if (start >= 0 && end > start) trimmed.substring(start, end + 1) else trimmed
+        return JSONObject(slice)
     }
 
     /**
@@ -150,41 +166,48 @@ class AiCoachRepository {
             You are a concise, supportive student habit coach inside the HabitQuest platform.
             Respect student wellbeing: never suggest overwhelming targets, keep units explicit (minutes, pages, questions, glasses, sessions).
             Student goals: $goalsText
-            Requested focus area: ${focusAreaOverride.ifBlank { "Balanced student routine" }}
+            Requested focus area: ${focusAreaOverride.ifBlank { "Balanced student schedule" }}
             Current habits: $sharedHabitsText
             Progress summary: $statsText
-            Recommend 3 realistic, measurable habits tailored to a university/college student that complement (not duplicate) existing habits.
+            Recommend 3 realistic, measurable habits tailored to a university/college student that complement (not duplicate) existing habits, each with a practical start hour and duration.
         """.trimIndent()
 
         return try {
             val rawJson = runWithFallback { model ->
                 val buffer = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) buffer.append(delta)
+                    buffer.append(chunk.text.orEmpty())
                 }
                 buffer.toString()
             }
             if (rawJson.isBlank()) {
                 return Result.failure(IllegalStateException("AI Coach returned an empty response."))
             }
-            val json = JSONObject(rawJson)
+            val json = extractJsonObject(rawJson)
             val summary = json.optString("coachSummary", "Here are three practical habits to boost your week.")
-            val arr = json.getJSONArray("suggestions")
-            val list = (0 until arr.length()).map { idx ->
-                val obj = arr.getJSONObject(idx)
+            val arr = json.optJSONArray("suggestions")
+                ?: return Result.failure(IllegalStateException("AI Coach returned an unexpected format."))
+            val list = (0 until arr.length()).mapNotNull { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                val title = obj.optString("title").trim()
+                if (title.isBlank()) return@mapNotNull null
                 AiHabitSuggestion(
-                    title = obj.getString("title"),
-                    category = obj.optString("category", "Study"),
+                    title = title,
+                    category = obj.optString("category", "Study").ifBlank { "Study" },
                     targetValue = obj.optLong("targetValue", 15L).coerceIn(1L, 1000L),
                     unit = obj.optString("unit", "minutes").ifBlank { "minutes" },
-                    rationale = obj.optString("rationale", "Supports steady weekly consistency.")
+                    rationale = obj.optString("rationale", "Supports steady weekly consistency."),
+                    suggestedStartHour = obj.optInt("suggestedStartHour", 9).coerceIn(5, 22),
+                    durationMinutes = obj.optInt("durationMinutes", 45).coerceIn(15, 120)
                 )
+            }
+            if (list.isEmpty()) {
+                return Result.failure(IllegalStateException("AI Coach could not build suggestions. Please try again."))
             }
             Result.success(AiCoachRecommendationResult(summary, list))
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "AI recommendation timed out", e)
-            Result.failure(Exception("AI Coach timed out. Please try again in a moment."))
+            Result.failure(Exception("AI Coach timed out. Please try again."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

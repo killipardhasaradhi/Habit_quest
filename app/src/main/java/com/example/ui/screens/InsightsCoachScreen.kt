@@ -1,52 +1,48 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Leaderboard
+import com.example.ui.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Stars
-import androidx.compose.material.icons.filled.WorkspacePremium
-import androidx.compose.material3.AlertDialog
+import com.example.ui.icons.filled.MonetizationOn
+import com.example.ui.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,39 +54,36 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.core.AiUiState
 import com.example.domain.model.CheckInStatus
 import com.example.domain.model.PlatformCatalogs
-import com.example.engines.AiCoachRecommendationResult
+import com.example.domain.model.UserProfile
 import com.example.engines.Engine2TrackingRepository
 import com.example.ui.HabitQuestDashboardData
 import com.example.ui.HabitQuestViewModel
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.SegmentedPillTabs
 import com.example.ui.components.StatBadgeChip
-import com.example.ui.components.parseSafeColor
-import com.example.ui.theme.AmberGold
-import com.example.ui.theme.AmberSoft
-import com.example.ui.theme.AmberStreak
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.TealPrimary
-import com.example.ui.theme.VioletSoft
-import com.example.ui.theme.VioletXp
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.firstNameOnly
+import com.example.ui.components.pressScale
+import com.example.ui.theme.BrandGreen
+import com.example.ui.theme.BrandGreenSoft
+import com.example.ui.theme.CardShape
+import com.example.ui.theme.ControlShape
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InsightsCoachScreen(
     data: HabitQuestDashboardData,
-    viewModel: HabitQuestViewModel,
-    aiCoachState: AiUiState<AiCoachRecommendationResult>
+    viewModel: HabitQuestViewModel
 ) {
     var subTab by remember { mutableIntStateOf(0) }
-    var showScoringRulesDialog by remember { mutableStateOf(false) }
-    var focusArea by remember { mutableStateOf("Study & Exam Consistency") }
+    var showScoringRulesInline by remember { mutableStateOf(false) }
 
     val last7DaysStats = remember(data.checkIns, data.activeHabits) {
         (6 downTo 0).map { offset ->
@@ -102,97 +95,375 @@ fun InsightsCoachScreen(
         }
     }
 
-    val categoryCounts = remember(data.activeHabits) {
-        data.activeHabits.groupingBy { it.category }.eachCount()
-    }
-
-    val mostMissedHabit = remember(data.activeHabits, data.checkIns) {
-        data.activeHabits.minByOrNull { h ->
-            data.checkIns.count { it.habitId == h.id && it.status == CheckInStatus.COMPLETED.name }
-        }
-    }
-
     Column(modifier = Modifier.fillMaxSize()) {
-        SecondaryTabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Analytics & AI") })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Leaderboard") })
-            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Rewards") })
-        }
+        SegmentedPillTabs(
+            tabs = listOf("Overview", "Leaderboard", "Rewards"),
+            selectedIndex = subTab,
+            onSelect = { subTab = it }
+        )
 
-        when (subTab) {
-            0 -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    item {
-                        SectionHeader(
-                            title = "Personal Insights",
-                            subtitle = "Factual stats separated across tasks vs habits"
-                        )
-                    }
+        AnimatedContent(
+            targetState = subTab,
+            transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
+            label = "insightsTabAnim"
+        ) { tab ->
+            when (tab) {
+                0 -> {
+                    var animateBars by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) { animateBars = true }
+                    val chartProgress by animateFloatAsState(
+                        targetValue = if (animateBars) 1f else 0f,
+                        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                        label = "chartRise"
+                    )
 
-                    item {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            MetricTile(
-                                label = "Today Habits",
-                                value = "${data.todayHabitCompletionPercent}%",
-                                modifier = Modifier.weight(1f)
-                            )
-                            MetricTile(
-                                label = "Best Streak",
-                                value = "${data.bestStreakAcrossHabits}d",
-                                modifier = Modifier.weight(1f)
-                            )
-                            MetricTile(
-                                label = "Tasks Done",
-                                value = "${data.completedTaskCount}/${data.tasks.size}",
-                                modifier = Modifier.weight(1f)
-                            )
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item(key = "metric_tiles") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                MetricTile(
+                                    label = "Today",
+                                    value = "${data.todayHabitCompletionPercent}%",
+                                    accent = BrandGreen,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MetricTile(
+                                    label = "Best Streak",
+                                    value = "${data.bestStreakAcrossHabits}d",
+                                    accent = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MetricTile(
+                                    label = "Tasks",
+                                    value = "${data.completedTaskCount}/${data.tasks.size}",
+                                    accent = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
-                    }
 
-                    // 7-day completion bar chart via Compose Canvas
-                    item {
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("7-Day Completed Check-Ins", style = MaterialTheme.typography.titleMedium)
-                                val barColor = MaterialTheme.colorScheme.primary
-                                val trackColor = MaterialTheme.colorScheme.surfaceVariant
-                                val maxVal = (last7DaysStats.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
-
-                                Canvas(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(120.dp)
+                        item(key = "chart_card") {
+                            Surface(
+                                shape = CardShape,
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    val count = last7DaysStats.size
-                                    val slotWidth = size.width / count
-                                    val barWidth = slotWidth * 0.48f
-                                    last7DaysStats.forEachIndexed { idx, (_, value) ->
-                                        val x = idx * slotWidth + (slotWidth - barWidth) / 2f
-                                        drawRoundRect(
-                                            color = trackColor,
-                                            topLeft = Offset(x, 0f),
-                                            size = Size(barWidth, size.height),
-                                            cornerRadius = CornerRadius(12f, 12f)
+                                    val weekTotal = last7DaysStats.sumOf { it.second }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "7-Day Rhythm",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
                                         )
-                                        val h = (value.toFloat() / maxVal.toFloat()) * size.height
-                                        if (h > 0f) {
+                                        Text(
+                                            text = "$weekTotal",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = BrandGreen
+                                        )
+                                    }
+                                    val barColor = BrandGreen
+                                    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                    val maxVal = (last7DaysStats.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
+
+                                    Canvas(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(124.dp)
+                                    ) {
+                                        val count = last7DaysStats.size
+                                        val slotWidth = size.width / count
+                                        val barWidth = slotWidth * 0.44f
+                                        last7DaysStats.forEachIndexed { idx, (_, value) ->
+                                            val x = idx * slotWidth + (slotWidth - barWidth) / 2f
                                             drawRoundRect(
-                                                color = barColor,
-                                                topLeft = Offset(x, size.height - h),
-                                                size = Size(barWidth, h),
+                                                color = trackColor,
+                                                topLeft = Offset(x, 0f),
+                                                size = Size(barWidth, size.height),
                                                 cornerRadius = CornerRadius(12f, 12f)
+                                            )
+                                            val h = ((value.toFloat() / maxVal.toFloat()) * size.height) * chartProgress
+                                            if (h > 0f) {
+                                                drawRoundRect(
+                                                    color = barColor,
+                                                    topLeft = Offset(x, size.height - h),
+                                                    size = Size(barWidth, h),
+                                                    cornerRadius = CornerRadius(12f, 12f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        last7DaysStats.forEach { (label, valCount) ->
+                                            Text(
+                                                text = "$label\n$valCount",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                textAlign = TextAlign.Center,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
                                             )
                                         }
                                     }
                                 }
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    last7DaysStats.forEach { (label, valCount) ->
+                            }
+                        }
+
+                        if (data.xpLedger.isNotEmpty()) {
+                            item(key = "insights_recent_xp_hdr") {
+                                SectionHeader(title = "Recent XP")
+                            }
+                            items(data.xpLedger.take(6), key = { "ins_xp_${it.id}" }) { entry ->
+                                Surface(
+                                    shape = CardShape,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = entry.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val formattedSource = when (entry.sourceType.uppercase()) {
+                                                "CHECKIN" -> "Habit"
+                                                "TASK" -> "Task"
+                                                "CHALLENGE" -> "Challenge"
+                                                "STREAK" -> "Streak Bonus"
+                                                "QUEST" -> "Quest"
+                                                "REWARD_REDEEM" -> "Reward"
+                                                else -> entry.sourceType.lowercase().replaceFirstChar { it.uppercase() }
+                                            }
+                                            Text(
+                                                text = formattedSource,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                         Text(
-                                            text = "$label\n($valCount)",
+                                            text = "+${entry.xpDelta} XP",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                1 -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item(key = "lb_header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Leaderboard",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                IconButton(
+                                    onClick = { showScoringRulesInline = !showScoringRulesInline },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(Icons.Default.Info, contentDescription = "Toggle scoring info")
+                                }
+                            }
+                        }
+
+                        item(key = "lb_rules_inline") {
+                            AnimatedVisibility(
+                                visible = showScoringRulesInline,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut()
+                            ) {
+                                Surface(
+                                    shape = CardShape,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "XP Scoring",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Task +${PlatformCatalogs.XP_PER_TASK} XP · Habit +${PlatformCatalogs.XP_PER_HABIT_CHECKIN} XP",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "Streak +${PlatformCatalogs.XP_STREAK_BONUS} XP · Daily cap ${PlatformCatalogs.DAILY_XP_CAP} XP",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (data.publicLeaderboard.isEmpty()) {
+                            item(key = "lb_empty") {
+                                EmptyStateCard(
+                                    icon = Icons.Default.Leaderboard,
+                                    title = "No public rankings"
+                                )
+                            }
+                        } else {
+                            if (data.publicLeaderboard.size >= 2) {
+                                item(key = "lb_podium") {
+                                    LeaderboardPodiumCard(
+                                        topUsers = data.publicLeaderboard.take(3),
+                                        currentUserId = data.userId
+                                    )
+                                }
+                            }
+                            items(data.publicLeaderboard.withIndex().toList(), key = { "lb_${it.value.userId}" }) { (index, user) ->
+                                val isMe = user.userId == data.userId
+                                Surface(
+                                    shape = CardShape,
+                                    color = if (isMe) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, if (isMe) BrandGreen else MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "#${index + 1}",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (index == 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        UserAvatar(
+                                            photoBase64 = user.avatarPhotoBase64,
+                                            avatarColorHex = user.avatarColorHex,
+                                            displayName = user.displayName,
+                                            size = 40.dp,
+                                            borderColor = if (index == 0) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (isMe) "${firstNameOnly(user.displayName)} (You)" else user.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "@${user.username} · LV ${user.level}",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = "${user.xp} XP",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                else -> {
+                    val xp = data.profile?.xp ?: 0L
+                    val coins = data.profile?.coins ?: 0L
+                    val unlocked = data.profile?.unlockedItems.orEmpty()
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item(key = "coins_banner") {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = CardShape,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(ControlShape)
+                                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                                            .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f), ControlShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.MonetizationOn,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "$coins Coins",
+                                            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                        Text(
+                                            text = "Balance",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -200,384 +471,134 @@ fun InsightsCoachScreen(
                                 }
                             }
                         }
-                    }
 
-                    // Factual observations (ANA-13, ANA-14)
-                    item {
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Factual Pattern Insights", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    text = if (mostMissedHabit != null) {
-                                        "Needs gentle focus: \"${mostMissedHabit.title}\" has the fewest check-ins so far. Consider lowering its minimum target on busy days."
-                                    } else {
-                                        "Add active habits to unlock missed-pattern and category insights."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (categoryCounts.isNotEmpty()) {
-                                    Text(
-                                        text = "Category mix: " + categoryCounts.entries.joinToString(" · ") { "${it.key} (${it.value})" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
+                        item(key = "badges_header") {
+                            SectionHeader(title = "Badges")
                         }
-                    }
-
-                    // AI Habit Recommendations (ANA-15) via Firebase AI Logic
-                    item {
-                        SectionHeader(
-                            title = "AI Habit Coach",
-                            subtitle = "Respects your Privacy Settings before generating suggestions"
-                        )
-                    }
-
-                    item {
-                        val aiAllowed = data.privateSettings?.aiRecommendationsEnabled != false
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = VioletXp)
-                                        Column {
-                                            Text("Personalised Suggestions", style = MaterialTheme.typography.titleSmall)
-                                            Text(
-                                                text = if (aiAllowed) {
-                                                    "Privacy check: Habits=${data.privateSettings?.aiShareHabits != false}, Stats=${data.privateSettings?.aiShareStats != false}"
-                                                } else {
-                                                    "Disabled in Privacy Settings"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        "Study & Exam Consistency",
-                                        "Coding & Placement Prep",
-                                        "Hostel Fitness & Sleep",
-                                        "Screen-Time Reduction"
-                                    ).forEach { area ->
-                                        FilterChip(
-                                            selected = focusArea == area,
-                                            onClick = { focusArea = area },
-                                            label = { Text(area) }
-                                        )
-                                    }
-                                }
-
-                                Button(
-                                    enabled = aiAllowed && aiCoachState !is AiUiState.Loading,
-                                    onClick = { viewModel.generateAiCoachRecommendations(focusArea) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("generate_ai_coach_button")
-                                ) {
-                                    if (aiCoachState is AiUiState.Loading) {
-                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Generating tailored habits...")
-                                    } else {
-                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Get AI Habit Recommendations")
-                                    }
-                                }
-
-                                when (aiCoachState) {
-                                    is AiUiState.Error -> {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.errorContainer,
-                                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                            shape = MaterialTheme.shapes.small,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = aiCoachState.message,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                modifier = Modifier.padding(12.dp)
-                                            )
-                                        }
-                                    }
-
-                                    is AiUiState.Success -> {
-                                        Text(
-                                            text = aiCoachState.data.coachSummary,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        aiCoachState.data.suggestions.forEach { s ->
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                                shape = MaterialTheme.shapes.small,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            "${s.title} (${s.targetValue} ${s.unit})",
-                                                            style = MaterialTheme.typography.titleSmall
-                                                        )
-                                                        Text(
-                                                            "${s.category} · ${s.rationale}",
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                    OutlinedButton(
-                                                        onClick = { viewModel.addHabitFromAiSuggestion(s) }
-                                                    ) {
-                                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Text("Add")
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    else -> Unit
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            1 -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Public Student Rankings", style = MaterialTheme.typography.titleLarge)
-                                Text(
-                                    "Only opt-in public profiles are listed (Rule 6 & Rule 7)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(onClick = { showScoringRulesDialog = true }) {
-                                Icon(Icons.Default.Info, contentDescription = "View scoring rules")
-                            }
-                        }
-                    }
-
-                    if (data.publicLeaderboard.isEmpty()) {
-                        item {
-                            EmptyStateCard(
-                                icon = Icons.Default.Leaderboard,
-                                title = "No public rankings yet",
-                                message = "Enable Public Visibility and Leaderboard Opt-in in Profile to participate."
+                        items(PlatformCatalogs.badges, key = { it.id }) { badge ->
+                            val earned = badge.checkUnlocked(
+                                xp,
+                                data.bestStreakAcrossHabits,
+                                data.completedTaskCount,
+                                data.completedChallengeCount
                             )
-                        }
-                    } else {
-                        items(data.publicLeaderboard.withIndex().toList(), key = { "lb_${it.value.userId}" }) { (index, user) ->
-                            val isMe = user.userId == data.userId
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (isMe) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surface
-                                    }
-                                )
+                            Surface(
+                                shape = CardShape,
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Text(
-                                        text = "#${index + 1}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = if (index < 3) AmberStreak else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                     Box(
                                         modifier = Modifier
                                             .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(parseSafeColor(user.avatarColorHex)),
+                                            .clip(ControlShape)
+                                            .background(if (earned) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant)
+                                            .border(1.dp, MaterialTheme.colorScheme.outline, ControlShape),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(
-                                            text = user.displayName.take(1).uppercase(),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = androidx.compose.ui.graphics.Color.White
+                                        Icon(
+                                            imageVector = if (earned) Icons.Default.WorkspacePremium else Icons.Default.Lock,
+                                            contentDescription = null,
+                                            tint = if (earned) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = if (isMe) "${user.displayName} (You)" else user.displayName,
-                                            style = MaterialTheme.typography.titleSmall
+                                            text = badge.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "@${user.username} · Level ${user.level}",
+                                            text = badge.description,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Text(
-                                        text = "${user.xp} XP",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = VioletXp
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            2 -> {
-                val xp = data.profile?.xp ?: 0L
-                val coins = data.profile?.coins ?: 0L
-                val unlocked = data.profile?.unlockedItems.orEmpty()
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    item {
-                        Surface(
-                            color = AmberSoft,
-                            shape = MaterialTheme.shapes.medium,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(Icons.Default.Stars, contentDescription = null, tint = AmberStreak)
-                                Column {
-                                    Text("Balance: $coins Virtual Coins", style = MaterialTheme.typography.titleSmall, color = AmberStreak)
-                                    Text(
-                                        "Rule 9: Virtual XP and coins are strictly in-app collectibles and never represent real money.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = AmberStreak
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        SectionHeader(title = "Achievement Badges", subtitle = "Earned automatically from verified activity")
-                    }
-                    items(PlatformCatalogs.badges, key = { it.id }) { badge ->
-                        val earned = badge.checkUnlocked(
-                            xp,
-                            data.bestStreakAcrossHabits,
-                            data.completedTaskCount,
-                            data.completedChallengeCount
-                        )
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (earned) Icons.Default.WorkspacePremium else Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = if (earned) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(badge.title, style = MaterialTheme.typography.titleSmall)
-                                    Text(badge.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                StatBadgeChip(
-                                    icon = if (earned) Icons.Default.CheckCircle else Icons.Default.Lock,
-                                    label = if (earned) "Unlocked" else badge.requirementLabel,
-                                    containerColor = if (earned) EmeraldSoft else MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = if (earned) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    item {
-                        SectionHeader(title = "Virtual Rewards Catalogue", subtitle = "Unlockable digital crests & titles")
-                    }
-                    items(PlatformCatalogs.virtualRewards, key = { it.id }) { item ->
-                        val owned = unlocked.contains(item.id)
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.title, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "${item.category} · ${item.description}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (owned) {
                                     StatBadgeChip(
-                                        icon = Icons.Default.CheckCircle,
-                                        label = "Owned",
-                                        containerColor = EmeraldSoft,
-                                        contentColor = EmeraldSuccess
+                                        icon = if (earned) Icons.Default.CheckCircle else Icons.Default.Lock,
+                                        label = if (earned) "Earned" else badge.requirementLabel,
+                                        containerColor = if (earned) BrandGreenSoft else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (earned) BrandGreen else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                } else {
-                                    Button(
-                                        enabled = coins >= item.coinCost,
-                                        onClick = { viewModel.redeemVirtualReward(item) }
-                                    ) {
-                                        Text("${item.coinCost} Coins")
-                                    }
                                 }
                             }
                         }
-                    }
 
-                    if (data.xpLedger.isNotEmpty()) {
-                        item {
-                            SectionHeader(
-                                title = "Recent XP Ledger",
-                                subtitle = "Deduplicated audit trail (1 award per activity)"
-                            )
+                        item(key = "rewards_header") {
+                            SectionHeader(title = "Shop")
                         }
-                        items(data.xpLedger.take(8), key = { it.id }) { entry ->
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                        items(PlatformCatalogs.virtualRewards, key = { it.id }) { item ->
+                            val owned = unlocked.contains(item.id)
+                            Surface(
+                                shape = CardShape,
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(entry.description, style = MaterialTheme.typography.bodySmall)
-                                        Text(entry.sourceType, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    Text("+${entry.xpDelta} XP", style = MaterialTheme.typography.labelLarge, color = VioletXp)
+                                    if (owned) {
+                                        StatBadgeChip(
+                                            icon = Icons.Default.CheckCircle,
+                                            label = "Owned",
+                                            containerColor = BrandGreenSoft,
+                                            contentColor = BrandGreen
+                                        )
+                                    } else {
+                                        val buyInteraction = remember { MutableInteractionSource() }
+                                        Button(
+                                            enabled = coins >= item.coinCost,
+                                            onClick = { viewModel.redeemVirtualReward(item) },
+                                            interactionSource = buyInteraction,
+                                            shape = ControlShape,
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .pressScale(buyInteraction, enabled = coins >= item.coinCost)
+                                        ) {
+                                            Text(
+                                                text = "${item.coinCost}",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -586,24 +607,108 @@ fun InsightsCoachScreen(
             }
         }
     }
+}
 
-    if (showScoringRulesDialog) {
-        AlertDialog(
-            onDismissRequest = { showScoringRulesDialog = false },
-            title = { Text("Transparent Scoring & Level Rules") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("• One-time Task completion: +${PlatformCatalogs.XP_PER_TASK} XP (awarded once).")
-                    Text("• Habit Check-in: +${PlatformCatalogs.XP_PER_HABIT_CHECKIN} XP full, +${PlatformCatalogs.XP_PER_PARTIAL_CHECKIN} XP partial.")
-                    Text("• Streak Milestones (3/7/14/30d): +${PlatformCatalogs.XP_STREAK_BONUS} XP bonus.")
-                    Text("• Daily Fair Cap: ${PlatformCatalogs.DAILY_XP_CAP} XP per day.")
-                    Text("• Rule 4: One activity NEVER awards duplicate XP across overlapping routines or challenges.")
-                    Text("• Level Curve: Level 2 at 200 XP, Level 3 at 500 XP, increasing smoothly each level.")
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showScoringRulesDialog = false }) { Text("Got it") }
+@Composable
+private fun LeaderboardPodiumCard(
+    topUsers: List<UserProfile>,
+    currentUserId: String
+) {
+    val first = topUsers.getOrNull(0)
+    val second = topUsers.getOrNull(1)
+    val third = topUsers.getOrNull(2)
+
+    Surface(
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            if (second != null) {
+                PodiumSlot(
+                    rank = 2,
+                    user = second,
+                    isMe = second.userId == currentUserId,
+                    avatarSize = 48.dp,
+                    modifier = Modifier.weight(1f)
+                )
             }
+            if (first != null) {
+                PodiumSlot(
+                    rank = 1,
+                    user = first,
+                    isMe = first.userId == currentUserId,
+                    avatarSize = 62.dp,
+                    modifier = Modifier.weight(1.1f)
+                )
+            }
+            if (third != null) {
+                PodiumSlot(
+                    rank = 3,
+                    user = third,
+                    isMe = third.userId == currentUserId,
+                    avatarSize = 44.dp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PodiumSlot(
+    rank: Int,
+    user: UserProfile,
+    isMe: Boolean,
+    avatarSize: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier
+) {
+    val ringColor = if (rank == 1) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
+    Column(
+        modifier = modifier.padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Surface(
+            color = if (rank == 1) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = if (rank == 1) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+            shape = ControlShape,
+            border = BorderStroke(1.dp, ringColor)
+        ) {
+            Text(
+                text = "#$rank",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
+        UserAvatar(
+            photoBase64 = user.avatarPhotoBase64,
+            avatarColorHex = user.avatarColorHex,
+            displayName = user.displayName,
+            size = avatarSize,
+            borderColor = ringColor
+        )
+        Text(
+            text = if (isMe) "${firstNameOnly(user.displayName)} (You)" else firstNameOnly(user.displayName),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "${user.xp} XP",
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.secondary,
+            fontWeight = FontWeight.Bold
         )
     }
 }
@@ -612,18 +717,34 @@ fun InsightsCoachScreen(
 private fun MetricTile(
     label: String,
     value: String,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    Surface(
         modifier = modifier,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(value, style = MaterialTheme.typography.headlineSmall, color = TealPrimary)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

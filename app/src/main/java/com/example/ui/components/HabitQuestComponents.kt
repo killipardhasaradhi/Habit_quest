@@ -1,89 +1,224 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
+import com.example.ui.icons.filled.Bolt
+import com.example.ui.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.Hotel
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.NotificationsNone
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material3.AlertDialog
+import com.example.ui.icons.filled.MonetizationOn
+import com.example.ui.icons.filled.Stars
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.core.ImageUtils
+import com.example.domain.model.CheckInStatus
 import com.example.domain.model.HabitCheckIn
-import com.example.domain.model.HabitItem
-import com.example.domain.model.NotificationItem
-import com.example.ui.theme.AmberGold
-import com.example.ui.theme.AmberSoft
-import com.example.ui.theme.AmberStreak
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.NavyDeep
-import com.example.ui.theme.NavySurface
-import com.example.ui.theme.TealPrimary
-import com.example.ui.theme.VioletSoft
-import com.example.ui.theme.VioletXp
+import com.example.engines.Engine2TrackingRepository
+import com.example.ui.CelebrationEvent
+import com.example.ui.theme.BrandGreen
+import com.example.ui.theme.CardShape
+import com.example.ui.theme.ControlShape
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-fun parseSafeColor(hex: String, fallback: Color = TealPrimary): Color {
+fun parseSafeColor(hex: String, fallback: Color = BrandGreen): Color {
     return runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
+}
+
+fun categoryAccentColor(category: String): Color = BrandGreen
+
+fun firstNameOnly(displayName: String): String {
+    return displayName.trim()
+        .split(Regex("\\s+"))
+        .firstOrNull { it.isNotBlank() }
+        ?: "Friend"
+}
+
+private val ACRONYM_TOKENS = setOf(
+    "VIT", "AP", "IIT", "NIT", "IIIT", "BITS", "SRM", "MIT", "UCLA", "NYU",
+    "RV", "BMS", "PSG", "AIIMS", "IIM", "DTU", "NSUT", "JNU", "DU", "BHU",
+    "AMU", "KL", "LPU", "UPES", "COEP", "VJTI", "CSE", "ECE", "EEE", "MECH",
+    "IT", "AI", "ML", "CS", "US", "UK"
+)
+
+private val CONNECTOR_TOKENS = setOf("of", "and", "for", "in", "at", "the", "on")
+
+/**
+ * Formats user-entered or stored university/college names into crisp Title/Acronym case,
+ * e.g. "vit ap university" -> "VIT-AP University", "iit madras" -> "IIT Madras".
+ */
+fun formatUniversityName(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return ""
+    val words = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val out = mutableListOf<String>()
+    var i = 0
+    while (i < words.size) {
+        val w = words[i]
+        if (i + 1 < words.size) {
+            val a = w.uppercase(Locale.US)
+            val b = words[i + 1].uppercase(Locale.US)
+            if ((a == "VIT" && (b == "AP" || b == "B")) ||
+                (a == "IIIT" && (b == "H" || b == "B" || b == "D")) ||
+                (a == "BITS" && b.length == 1)
+            ) {
+                out.add("$a-$b")
+                i += 2
+                continue
+            }
+        }
+        val parts = w.split("-")
+        val formattedParts = parts.mapIndexed { partIdx, part ->
+            val upper = part.uppercase(Locale.US)
+            val lower = part.lowercase(Locale.US)
+            when {
+                upper in ACRONYM_TOKENS -> upper
+                partIdx == 0 && i > 0 && lower in CONNECTOR_TOKENS -> lower
+                else -> lower.replaceFirstChar { ch ->
+                    if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+                }
+            }
+        }
+        out.add(formattedParts.joinToString("-"))
+        i++
+    }
+    return out.joinToString(" ")
 }
 
 fun formatShortDate(millis: Long): String {
     return SimpleDateFormat("EEE, MMM d", Locale.US).format(Date(millis))
+}
+
+fun greetingPrefix(): String {
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    return when {
+        hour < 12 -> "Good morning"
+        hour < 17 -> "Good afternoon"
+        else -> "Good evening"
+    }
+}
+
+@Composable
+fun UserAvatar(
+    photoBase64: String?,
+    avatarColorHex: String,
+    displayName: String,
+    size: Dp = 44.dp,
+    showCameraBadge: Boolean = false,
+    borderColor: Color = MaterialTheme.colorScheme.outline,
+    modifier: Modifier = Modifier
+) {
+    val decodedBitmap = remember(photoBase64) { ImageUtils.decodeAvatarBase64(photoBase64) }
+    val baseColor = remember(avatarColorHex) { parseSafeColor(avatarColorHex) }
+    val initials = remember(displayName) {
+        val parts = displayName.trim().split(" ").filter { it.isNotBlank() }
+        when {
+            parts.size >= 2 -> "${parts[0].first()}${parts[1].first()}".uppercase()
+            parts.isNotEmpty() -> parts[0].take(2).uppercase()
+            else -> "HQ"
+        }
+    }
+
+    Box(modifier = modifier.size(size)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(baseColor.copy(alpha = 0.22f))
+                .border(1.5.dp, borderColor, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (decodedBitmap != null) {
+                Image(
+                    bitmap = decodedBitmap,
+                    contentDescription = "$displayName profile photo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = initials,
+                    style = if (size >= 56.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        if (showCameraBadge) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size((size * 0.34f).coerceAtLeast(20.dp))
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CameraAlt,
+                    contentDescription = "Change profile photo",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size((size * 0.19f).coerceAtLeast(11.dp))
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -99,23 +234,26 @@ fun SectionHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
         if (actionLabel != null && onAction != null) {
-            TextButton(onClick = onAction) {
-                Text(actionLabel)
+            TextButton(
+                onClick = onAction,
+                shape = ControlShape
+            ) {
+                Text(
+                    text = actionLabel,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -133,17 +271,19 @@ fun StatBadgeChip(
         modifier = modifier,
         color = containerColor,
         contentColor = contentColor,
-        shape = RoundedCornerShape(50)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = ControlShape
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(13.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -155,46 +295,121 @@ fun StatBadgeChip(
 fun EmptyStateCard(
     icon: ImageVector,
     title: String,
-    message: String,
+    message: String = "",
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    Surface(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = MaterialTheme.shapes.medium
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = CardShape
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(horizontal = 20.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .size(44.dp)
+                    .clip(ControlShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, ControlShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            Text(title, style = MaterialTheme.typography.titleMedium)
             Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
             )
+            if (message.isNotBlank()) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
             if (actionLabel != null && onAction != null) {
-                Spacer(Modifier.height(4.dp))
-                Button(onClick = onAction) {
-                    Text(actionLabel)
+                Button(
+                    onClick = onAction,
+                    shape = ControlShape,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(actionLabel, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SegmentedPillTabs(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = ControlShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            tabs.forEachIndexed { index, title ->
+                val selected = index == selectedIndex
+                val interactionSource = remember { MutableInteractionSource() }
+                val bgColor by animateColorAsState(
+                    targetValue = if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+                    animationSpec = tween(150),
+                    label = "tabBg"
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    animationSpec = tween(150),
+                    label = "tabText"
+                )
+                Surface(
+                    onClick = { onSelect(index) },
+                    interactionSource = interactionSource,
+                    shape = ControlShape,
+                    color = bgColor,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .pressScale(interactionSource)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = textColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -204,6 +419,8 @@ fun EmptyStateCard(
 @Composable
 fun HeroProgressBanner(
     displayName: String,
+    photoBase64: String = "",
+    avatarColorHex: String = "#22C55E",
     level: Long,
     xp: Long,
     nextLevelXp: Long,
@@ -211,361 +428,394 @@ fun HeroProgressBanner(
     coins: Long,
     todayEarnedXp: Long,
     dailyXpCap: Long,
-    todayHabitPercent: Int
+    todayHabitPercent: Int,
+    completedToday: Int = 0,
+    totalToday: Int = 0
 ) {
     val span = (nextLevelXp - currentLevelXpFloor).coerceAtLeast(1L)
-    val levelProgress = ((xp - currentLevelXpFloor).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+    val rawLevelProgress = ((xp - currentLevelXpFloor).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+    val animatedLevelProgress by animateFloatAsState(
+        targetValue = rawLevelProgress,
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "xpBarAnim"
+    )
+    val animatedRingFraction by animateFloatAsState(
+        targetValue = (todayHabitPercent / 100f).coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "ringProgressAnim"
+    )
+    val animatedPercentText by animateIntAsState(
+        targetValue = todayHabitPercent.coerceIn(0, 100),
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "ringPercentAnim"
+    )
+    val animatedXp by animateIntAsState(
+        targetValue = xp.toInt(),
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "xpRollAnim"
+    )
+    val animatedCoins by animateIntAsState(
+        targetValue = coins.toInt(),
+        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        label = "coinsRollAnim"
+    )
 
-    Box(
+    val firstName = remember(displayName) { firstNameOnly(displayName) }
+
+    Surface(
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(NavyDeep, NavySurface, Color(0xFF0F3D4C))
-                )
-            )
-            .padding(20.dp)
+            .height(IntrinsicSize.Min)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Welcome back, ${displayName.ifBlank { "Student" }}",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "One activity · One verified record · Fair XP",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.78f)
-                    )
-                }
-                Surface(
-                    color = AmberGold.copy(alpha = 0.2f),
-                    contentColor = AmberGold,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text("LVL $level", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "$xp / $nextLevelXp XP",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Today's Habit Rate: $todayHabitPercent%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF5EEAD4)
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = { levelProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(50)),
-                    color = Color(0xFF2DD4BF),
-                    trackColor = Color.White.copy(alpha = 0.16f),
-                    strokeCap = StrokeCap.Round
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StatBadgeChip(
-                    icon = Icons.Default.Bolt,
-                    label = "Today $todayEarnedXp/$dailyXpCap XP",
-                    containerColor = VioletSoft.copy(alpha = 0.18f),
-                    contentColor = Color(0xFFDDD6FE)
-                )
-                StatBadgeChip(
-                    icon = Icons.Default.CheckCircle,
-                    label = "$coins Virtual Coins",
-                    containerColor = AmberSoft.copy(alpha = 0.2f),
-                    contentColor = AmberGold
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun LogHabitDialog(
-    habit: HabitItem,
-    existingCheckIn: HabitCheckIn?,
-    onDismiss: () -> Unit,
-    onSubmit: (loggedValue: Long, markRestDay: Boolean, editNote: String) -> Unit
-) {
-    var valueInput by remember {
-        mutableStateOf(
-            (existingCheckIn?.loggedValue?.takeIf { it > 0 } ?: habit.targetValue).toString()
-        )
-    }
-    var markRestDay by remember { mutableStateOf(existingCheckIn?.status == "REST_DAY") }
-    var editNote by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Log: ${habit.title}",
-                style = MaterialTheme.typography.titleLarge
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = if (habit.reduceGoal) {
-                        "Reduce Goal: Stay at or below ${habit.targetValue} ${habit.unit}"
-                    } else {
-                        "Target: ${habit.targetValue} ${habit.unit} (Min to complete: ${habit.minCompletionValue} ${habit.unit})"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Hotel, contentDescription = null, tint = AmberStreak)
-                        Column {
-                            Text("Planned Rest Day", style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                "Preserves streak without counting as missed",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = markRestDay,
-                        onCheckedChange = { markRestDay = it },
-                        modifier = Modifier.testTag("rest_day_switch")
-                    )
-                }
-
-                if (!markRestDay) {
-                    OutlinedTextField(
-                        value = valueInput,
-                        onValueChange = { raw -> valueInput = raw.filter { it.isDigit() }.take(6) },
-                        label = { Text("Amount logged (${habit.unit})") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("checkin_value_input")
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = valueInput == habit.minCompletionValue.toString(),
-                            onClick = { valueInput = habit.minCompletionValue.toString() },
-                            label = { Text("Min (${habit.minCompletionValue})") }
-                        )
-                        FilterChip(
-                            selected = valueInput == habit.targetValue.toString(),
-                            onClick = { valueInput = habit.targetValue.toString() },
-                            label = { Text("Full (${habit.targetValue})") }
-                        )
-                    }
-                }
-
-                if (existingCheckIn != null) {
-                    OutlinedTextField(
-                        value = editNote,
-                        onValueChange = { editNote = it },
-                        label = { Text("Edit reason (tracked for audit)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val amount = valueInput.toLongOrNull() ?: 0L
-                    onSubmit(amount, markRestDay, editNote)
-                },
-                modifier = Modifier.testTag("confirm_checkin_button")
-            ) {
-                Text(if (markRestDay) "Save Rest Day" else "Save Check-in")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@Composable
-fun ReportAppealDialog(
-    defaultTargetType: String = "CHALLENGE",
-    defaultTargetId: String = "",
-    onDismiss: () -> Unit,
-    onSubmit: (targetType: String, targetId: String, reason: String, details: String) -> Unit
-) {
-    var targetType by remember { mutableStateOf(defaultTargetType) }
-    var targetId by remember { mutableStateOf(defaultTargetId.ifBlank { "general_platform" }) }
-    var reason by remember { mutableStateOf("") }
-    var details by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Default.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-        title = { Text("Report or Appeal") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Non-negotiable Rule 12: Submit safety reports or appeal verification/moderation decisions.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("CHALLENGE", "USER", "GROUP", "APPEAL").forEach { t ->
-                        FilterChip(
-                            selected = targetType == t,
-                            onClick = { targetType = t },
-                            label = { Text(t.lowercase().replaceFirstChar { it.uppercase() }) }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = reason,
-                    onValueChange = { reason = it },
-                    label = { Text("Short reason") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = details,
-                    onValueChange = { details = it },
-                    label = { Text("Details") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = reason.trim().length >= 2 && targetId.isNotBlank(),
-                onClick = { onSubmit(targetType, targetId, reason, details) }
-            ) {
-                Text("Submit")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun NotificationSheet(
-    notifications: List<NotificationItem>,
-    onMarkRead: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Notification History", style = MaterialTheme.typography.titleLarge)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = formatShortDate(System.currentTimeMillis()).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = "${greetingPrefix()}, $firstName",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (totalToday > 0) {
+                        Text(
+                            text = "$completedToday/$totalToday completed",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close notifications")
+
+                Spacer(Modifier.width(12.dp))
+
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val trackColor = MaterialTheme.colorScheme.surfaceVariant
+                Box(
+                    modifier = Modifier.size(58.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val strokePx = 5.5.dp.toPx()
+                        drawArc(
+                            color = trackColor,
+                            startAngle = -90f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = primaryColor,
+                            startAngle = -90f,
+                            sweepAngle = 360f * animatedRingFraction,
+                            useCenter = false,
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                        )
+                    }
+                    Text(
+                        text = "$animatedPercentText%",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
-            if (notifications.isEmpty()) {
-                EmptyStateCard(
-                    icon = Icons.Default.NotificationsNone,
-                    title = "All caught up",
-                    message = "Level ups, challenge milestones, and friend alerts will appear here."
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HeroStatBlock(
+                    icon = Icons.Default.Stars,
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    text = "LV $level",
+                    textColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("hero_level_badge")
                 )
-            } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.height(340.dp)
+                HeroStatBlock(
+                    icon = Icons.Default.Bolt,
+                    iconTint = MaterialTheme.colorScheme.secondary,
+                    text = "$animatedXp XP",
+                    textColor = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("hero_xp_badge")
+                )
+                HeroStatBlock(
+                    icon = Icons.Default.MonetizationOn,
+                    iconTint = MaterialTheme.colorScheme.secondary,
+                    text = "$animatedCoins",
+                    textColor = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("hero_coins_badge")
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(notifications, key = { it.id }) { item ->
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (item.read) {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                } else {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                }
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.title, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        item.body,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                if (!item.read) {
-                                    TextButton(onClick = { onMarkRead(item.id) }) {
-                                        Text("Mark read")
-                                    }
-                                }
+                    Text(
+                        text = "$animatedXp / $nextLevelXp XP",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "+$todayEarnedXp / $dailyXpCap",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { animatedLevelProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = MaterialTheme.colorScheme.secondary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    strokeCap = StrokeCap.Round
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroStatBlock(
+    icon: ImageVector,
+    iconTint: Color,
+    text: String,
+    textColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = ControlShape,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = text,
+                tint = iconTint,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
+                color = textColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun WeekStripCalendar(
+    checkIns: List<HabitCheckIn>,
+    selectedDateKey: String,
+    todayKey: String = Engine2TrackingRepository.todayDateKey(),
+    onSelectDateKey: (String) -> Unit
+) {
+    val dayKeys = remember(todayKey) {
+        Engine2TrackingRepository.currentWeekSundayToSaturday(todayKey)
+    }
+    val completedDates = remember(checkIns) {
+        checkIns.filter {
+            it.status == CheckInStatus.COMPLETED.name || it.status == CheckInStatus.REST_DAY.name
+        }.map { it.dateKey }.toSet()
+    }
+
+    Surface(
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            dayKeys.forEach { (dateKey, dayLabel, dayNum) ->
+                val isSelected = dateKey == selectedDateKey
+                val isToday = dateKey == todayKey
+                val hasActivity = completedDates.contains(dateKey)
+                val badgeBg by animateColorAsState(
+                    targetValue = when {
+                        isSelected -> MaterialTheme.colorScheme.primary
+                        isToday -> MaterialTheme.colorScheme.surfaceVariant
+                        else -> Color.Transparent
+                    },
+                    animationSpec = tween(150),
+                    label = "weekSquareBg"
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(ControlShape)
+                        .bounceClick(pressedScale = 0.97f) { onSelectDateKey(dateKey) }
+                        .padding(vertical = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = dayLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(ControlShape)
+                            .background(badgeBg)
+                            .then(
+                                if (isToday && !isSelected) {
+                                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), ControlShape)
+                                } else Modifier
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = dayNum,
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                isSelected -> MaterialTheme.colorScheme.onPrimary
+                                isToday -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurface
                             }
-                        }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(4.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (hasActivity) MaterialTheme.colorScheme.primary else Color.Transparent
+                            )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CelebrationBurstOverlay(
+    event: CelebrationEvent?,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LaunchedEffect(event?.id) {
+        if (event != null) {
+            delay(2100L)
+            onDismiss()
+        }
+    }
+
+    AnimatedVisibility(
+        visible = event != null,
+        enter = slideInVertically(initialOffsetY = { -it / 2 }) + fadeIn(tween(150)),
+        exit = slideOutVertically(targetOffsetY = { -it / 2 }) + fadeOut(tween(150)),
+        modifier = modifier
+    ) {
+        if (event != null) {
+            Surface(
+                shape = CardShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .clip(CardShape)
+                    .bounceClick(pressedScale = 0.97f) { onDismiss() }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(ControlShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), ControlShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = event.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = event.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (event.xpDelta > 0L) {
+                        StatBadgeChip(
+                            icon = Icons.Default.Bolt,
+                            label = "+${event.xpDelta} XP",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.secondary
+                        )
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
         }
     }
 }

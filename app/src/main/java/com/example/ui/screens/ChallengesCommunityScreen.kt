@@ -1,7 +1,27 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,38 +36,45 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import com.example.ui.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import com.example.ui.icons.filled.EmojiEvents
+import com.example.ui.icons.filled.Flag
+import com.example.ui.icons.filled.Groups
+import com.example.ui.icons.filled.Key
+import com.example.ui.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PlayArrow
+import com.example.ui.icons.filled.School
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Share
+import com.example.ui.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -57,378 +84,1639 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.Challenge
 import com.example.domain.model.ChallengeCreatorRole
 import com.example.domain.model.CollegeCommunity
-import com.example.domain.model.CompetitionScope
-import com.example.domain.model.PlatformCatalogs
+import com.example.domain.model.Competition
+import com.example.domain.model.StudyGroup
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.domain.model.VerificationMode
 import com.example.ui.HabitQuestDashboardData
 import com.example.ui.HabitQuestViewModel
 import com.example.ui.components.EmptyStateCard
-import com.example.ui.components.ReportAppealDialog
+import com.example.ui.components.InlineReportCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.SegmentedPillTabs
 import com.example.ui.components.StatBadgeChip
-import com.example.ui.theme.AmberSoft
-import com.example.ui.theme.AmberStreak
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.IndigoContainer
-import com.example.ui.theme.OnIndigoContainer
-import com.example.ui.theme.VioletSoft
-import com.example.ui.theme.VioletXp
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.bounceClick
+import com.example.ui.components.formatUniversityName
+import com.example.ui.components.pressScale
+import com.example.ui.theme.BrandGreen
+import com.example.ui.theme.BrandGreenSoft
+import com.example.ui.theme.CardShape
+import com.example.ui.theme.ControlShape
+import com.example.ui.theme.RedAlert
+import com.example.ui.theme.RedSoft
 
-@OptIn(ExperimentalMaterial3Api::class)
+private sealed interface CommunityComposerMode {
+    data object Browse : CommunityComposerMode
+    data object NewChallenge : CommunityComposerMode
+    data object NewGroup : CommunityComposerMode
+    data class OpenGroupThread(val groupId: String) : CommunityComposerMode
+    data class ApplyOrganiser(val college: CollegeCommunity) : CommunityComposerMode
+    data object RequestCampus : CommunityComposerMode
+    data object NewCompetition : CommunityComposerMode
+}
+
 @Composable
 fun ChallengesCommunityScreen(
     data: HabitQuestDashboardData,
     viewModel: HabitQuestViewModel,
     searchResults: List<UserProfile>,
-    isSearching: Boolean
+    isSearching: Boolean,
+    onHideAppChrome: (Boolean) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
     var subTab by remember { mutableIntStateOf(0) }
-    var rulePreviewChallenge by remember { mutableStateOf<Challenge?>(null) }
-    var showCreateChallengeDialog by remember { mutableStateOf(false) }
-    var showCreateGroupDialog by remember { mutableStateOf(false) }
-    var showOrganiserApplyCollege by remember { mutableStateOf<CollegeCommunity?>(null) }
-    var showCreateCompetitionDialog by remember { mutableStateOf(false) }
-    var reportingChallenge by remember { mutableStateOf<Challenge?>(null) }
+    var composerMode by remember { mutableStateOf<CommunityComposerMode>(CommunityComposerMode.Browse) }
+    var expandedRulesId by remember { mutableStateOf<String?>(null) }
+    var reportingChallengeId by remember { mutableStateOf<String?>(null) }
+    var showJoinChallengeCodeDialog by remember { mutableStateOf(false) }
+    var challengeCodeInput by remember { mutableStateOf("") }
+    var showJoinGroupCodeDialog by remember { mutableStateOf(false) }
+    var groupCodeInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(composerMode) {
+        onHideAppChrome(composerMode != CommunityComposerMode.Browse)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onHideAppChrome(false) }
+    }
+
+    val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
+    val groupChallenges by viewModel.selectedGroupChallenges.collectAsStateWithLifecycle()
+
+    LaunchedEffect(selectedGroupId, data.studyGroups) {
+        val gid = selectedGroupId
+        if (!gid.isNullOrBlank() && data.studyGroups.any { it.id == gid } && composerMode == CommunityComposerMode.NewGroup) {
+            composerMode = CommunityComposerMode.OpenGroupThread(gid)
+        }
+    }
 
     val membershipsById = remember(data.challengeMemberships) {
         data.challengeMemberships.associateBy { it.challengeId }
     }
+    val acceptedFriends = remember(data.friendships, data.userId) {
+        data.friendships.filter { it.status == "ACCEPTED" }
+            .mapNotNull { fr ->
+                val fid = if (fr.requesterId == data.userId) fr.recipientId else fr.requesterId
+                val fname = if (fr.requesterId == data.userId) fr.recipientName else fr.requesterName
+                if (fid.isNotBlank()) fid to fname.ifBlank { "Friend" } else null
+            }
+            .distinctBy { it.first }
+    }
     val userRole = UserRole.fromRaw(data.profile?.role)
     val canCreateOfficial = userRole == UserRole.ORGANISER || userRole == UserRole.ADMIN
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        SecondaryTabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("Challenges") })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("Friends & Groups") })
-            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("Campus") })
-        }
+    AnimatedContent(
+        targetState = composerMode,
+        transitionSpec = {
+            if (targetState != CommunityComposerMode.Browse) {
+                (slideInHorizontally(tween(150)) { it / 4 } + fadeIn(tween(150))) togetherWith
+                    (slideOutHorizontally(tween(150)) { -it / 5 } + fadeOut(tween(150)))
+            } else {
+                (slideInHorizontally(tween(150)) { -it / 4 } + fadeIn(tween(150))) togetherWith
+                    (slideOutHorizontally(tween(150)) { it / 5 } + fadeOut(tween(150)))
+            }
+        },
+        label = "communityComposerAnim"
+    ) { mode ->
+        when (mode) {
+            CommunityComposerMode.NewChallenge -> CreateChallengeScreen(
+                canCreateOfficial = canCreateOfficial,
+                onBack = { composerMode = CommunityComposerMode.Browse },
+                onCreate = { title, desc, cat, target, unit, days, visibility, rules, official ->
+                    viewModel.createChallenge(
+                        title = title,
+                        description = desc,
+                        category = cat,
+                        targetValue = target,
+                        unit = unit,
+                        durationDays = days,
+                        visibility = visibility,
+                        verificationMode = VerificationMode.SELF,
+                        rulesSummary = rules,
+                        officialCollegeRequested = official
+                    )
+                    composerMode = CommunityComposerMode.Browse
+                }
+            )
 
-        when (subTab) {
-            0 -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+            CommunityComposerMode.NewGroup -> CreateStudyGroupScreen(
+                acceptedFriends = acceptedFriends,
+                onBack = { composerMode = CommunityComposerMode.Browse },
+                onCreate = { name, desc, chosenFriends ->
+                    viewModel.createStudyGroup(name, desc, chosenFriends)
+                }
+            )
+
+            is CommunityComposerMode.OpenGroupThread -> {
+                LaunchedEffect(mode.groupId) {
+                    viewModel.selectGroup(mode.groupId)
+                }
+                val liveGroup = data.studyGroups.firstOrNull { it.id == mode.groupId }
+                if (liveGroup == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        EmptyStateCard(
+                            icon = Icons.Default.Groups,
+                            title = "Group unavailable",
+                            actionLabel = "Back to Groups",
+                            onAction = {
+                                viewModel.selectGroup(null)
+                                composerMode = CommunityComposerMode.Browse
+                            }
+                        )
+                    }
+                } else {
+                    GroupThreadScreen(
+                        group = liveGroup,
+                        challenges = groupChallenges,
+                        friendships = data.friendships,
+                        currentUserId = data.userId,
+                        isAdmin = data.isAdmin,
+                        onBack = {
+                            viewModel.selectGroup(null)
+                            composerMode = CommunityComposerMode.Browse
+                        },
+                        onAddFriends = { friends -> viewModel.addFriendsToGroup(liveGroup, friends) },
+                        onCreateChallenge = { title, desc, target, unit ->
+                            viewModel.createGroupChallenge(liveGroup, title, desc, target, unit)
+                        },
+                        onLogProgress = { ch, delta, markComplete ->
+                            viewModel.logGroupChallengeProgress(liveGroup.id, ch, delta, markComplete)
+                        },
+                        onDeleteChallenge = { challengeId ->
+                            viewModel.deleteGroupChallenge(liveGroup, challengeId)
+                        },
+                        onLeaveGroup = {
+                            viewModel.leaveGroup(liveGroup)
+                            composerMode = CommunityComposerMode.Browse
+                        },
+                        onDeleteGroup = {
+                            viewModel.deleteGroup(liveGroup)
+                            composerMode = CommunityComposerMode.Browse
+                        },
+                        onShowMessage = { msg -> viewModel.showMessage(msg) }
+                    )
+                }
+            }
+
+            is CommunityComposerMode.ApplyOrganiser -> ApplyOrganiserScreen(
+                college = mode.college,
+                onBack = { composerMode = CommunityComposerMode.Browse },
+                onSubmit = { reason ->
+                    viewModel.submitOrganiserRequest(mode.college, reason)
+                    composerMode = CommunityComposerMode.Browse
+                }
+            )
+
+            CommunityComposerMode.RequestCampus -> RequestCampusVerificationScreen(
+                onBack = { composerMode = CommunityComposerMode.Browse },
+                onSubmit = { collegeName, city, departmentsCsv, hostelsCsv, reason ->
+                    viewModel.submitCampusVerificationRequest(collegeName, city, departmentsCsv, hostelsCsv, reason)
+                    composerMode = CommunityComposerMode.Browse
+                }
+            )
+
+            CommunityComposerMode.NewCompetition -> CreateCompetitionScreen(
+                canCreateCampusScope = canCreateOfficial,
+                onBack = { composerMode = CommunityComposerMode.Browse },
+                onCreate = { title, desc, scope, rules ->
+                    viewModel.createCompetition(title, desc, scope, rules, "XP")
+                    composerMode = CommunityComposerMode.Browse
+                }
+            )
+
+            CommunityComposerMode.Browse -> {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    SegmentedPillTabs(
+                        tabs = listOf("Challenges", "Groups", "Campus"),
+                        selectedIndex = subTab,
+                        onSelect = { subTab = it }
+                    )
+
+                    AnimatedContent(
+                        targetState = subTab,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(150)) },
+                        label = "communityTabAnim"
+                    ) { tab ->
+                        when (tab) {
+                            0 -> {
+                                var challengeFilter by remember { mutableIntStateOf(0) }
+                                val filteredChallenges = remember(data.challenges, membershipsById, challengeFilter) {
+                                    when (challengeFilter) {
+                                        1 -> data.challenges.filter {
+                                            it.creatorRole == ChallengeCreatorRole.PLATFORM.name || it.officialCollege
+                                        }
+                                        2 -> data.challenges.filter {
+                                            val m = membershipsById[it.id]
+                                            m != null && m.status != "LEFT"
+                                        }
+                                        else -> data.challenges
+                                    }
+                                }
+                                val officialList = remember(filteredChallenges) {
+                                    filteredChallenges.filter {
+                                        it.creatorRole == ChallengeCreatorRole.PLATFORM.name || it.officialCollege
+                                    }
+                                }
+                                val communityList = remember(filteredChallenges) {
+                                    filteredChallenges.filter {
+                                        it.creatorRole != ChallengeCreatorRole.PLATFORM.name && !it.officialCollege
+                                    }
+                                }
+
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                     item(key = "challenges_header") {
+                                         Row(
+                                             modifier = Modifier.fillMaxWidth(),
+                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                             verticalAlignment = Alignment.CenterVertically
+                                         ) {
+                                             Text(
+                                                 text = "Challenges",
+                                                 style = MaterialTheme.typography.titleLarge,
+                                                 fontWeight = FontWeight.Bold,
+                                                 maxLines = 1,
+                                                 overflow = TextOverflow.Ellipsis,
+                                                 modifier = Modifier.weight(1f)
+                                             )
+                                             OutlinedButton(
+                                                 onClick = {
+                                                     challengeCodeInput = ""
+                                                     showJoinChallengeCodeDialog = true
+                                                 },
+                                                 shape = ControlShape,
+                                                 contentPadding = PaddingValues(horizontal = 12.dp),
+                                                 modifier = Modifier
+                                                     .height(48.dp)
+                                                     .testTag("join_challenge_code_button")
+                                             ) {
+                                                 Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                 Spacer(Modifier.width(4.dp))
+                                                 Text("Join", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                             }
+                                             val createInteraction = remember { MutableInteractionSource() }
+                                             Button(
+                                                 onClick = { composerMode = CommunityComposerMode.NewChallenge },
+                                                 interactionSource = createInteraction,
+                                                 shape = ControlShape,
+                                                 colors = ButtonDefaults.buttonColors(
+                                                     containerColor = MaterialTheme.colorScheme.primary,
+                                                     contentColor = MaterialTheme.colorScheme.onPrimary
+                                                 ),
+                                                 contentPadding = PaddingValues(horizontal = 14.dp),
+                                                 modifier = Modifier
+                                                     .height(48.dp)
+                                                     .pressScale(createInteraction)
+                                                     .testTag("new_challenge_button")
+                                             ) {
+                                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                 Spacer(Modifier.width(4.dp))
+                                                 Text("Create", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                             }
+                                         }
+                                     }
+
+                                     item(key = "challenges_filter_chips") {
+                                         Row(
+                                             modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                         ) {
+                                             listOf("All", "Official", "Joined").forEachIndexed { idx, label ->
+                                                 FilterChip(
+                                                     selected = challengeFilter == idx,
+                                                     onClick = { challengeFilter = idx },
+                                                     shape = ControlShape,
+                                                     label = { Text(label, maxLines = 1, softWrap = false) }
+                                                 )
+                                             }
+                                         }
+                                     }
+
+                                     if (officialList.isNotEmpty()) {
+                                         item(key = "official_section_hdr") {
+                                             SectionHeader(title = "Official (${officialList.size})")
+                                         }
+                                         items(officialList, key = { "off_${it.id}" }) { ch ->
+                                             val mem = membershipsById[ch.id]
+                                             val isJoined = mem != null && mem.status != "LEFT"
+                                             val canDelete = (ch.creatorId == data.userId || data.isAdmin) && ch.creatorId != "platform"
+                                             ChallengeCard(
+                                                 challenge = ch,
+                                                 currentProgress = mem?.currentProgress ?: 0L,
+                                                 membershipStatus = mem?.status,
+                                                 isJoined = isJoined,
+                                                 canDelete = canDelete,
+                                                 rulesExpanded = expandedRulesId == ch.id,
+                                                 reportExpanded = reportingChallengeId == ch.id,
+                                                 onToggleRules = {
+                                                     expandedRulesId = if (expandedRulesId == ch.id) null else ch.id
+                                                 },
+                                                 onJoin = { viewModel.joinChallenge(ch) },
+                                                 onLogProgress = { delta, markDone ->
+                                                     viewModel.logChallengeProgress(ch, delta, markDone)
+                                                 },
+                                                 onLeave = { viewModel.leaveChallenge(ch) },
+                                                 onDelete = { viewModel.deleteChallenge(ch) },
+                                                 onCopyInviteCode = { code ->
+                                                     clipboard.setText(AnnotatedString(code))
+                                                     viewModel.showMessage("Copied invite code $code")
+                                                 },
+                                                 onToggleReport = {
+                                                     reportingChallengeId = if (reportingChallengeId == ch.id) null else ch.id
+                                                 },
+                                                 onSubmitReport = { type, id, reason, details ->
+                                                     viewModel.submitReportOrAppeal(type, id, reason, details)
+                                                     reportingChallengeId = null
+                                                 },
+                                                 modifier = Modifier.animateItem()
+                                             )
+                                         }
+                                     }
+
+                                     if (communityList.isNotEmpty()) {
+                                         item(key = "community_section_hdr") {
+                                             SectionHeader(title = "Community (${communityList.size})")
+                                         }
+                                         items(communityList, key = { "comm_${it.id}" }) { ch ->
+                                             val mem = membershipsById[ch.id]
+                                             val isJoined = mem != null && mem.status != "LEFT"
+                                             val canDelete = (ch.creatorId == data.userId || data.isAdmin) && ch.creatorId != "platform"
+                                             ChallengeCard(
+                                                 challenge = ch,
+                                                 currentProgress = mem?.currentProgress ?: 0L,
+                                                 membershipStatus = mem?.status,
+                                                 isJoined = isJoined,
+                                                 canDelete = canDelete,
+                                                 rulesExpanded = expandedRulesId == ch.id,
+                                                 reportExpanded = reportingChallengeId == ch.id,
+                                                 onToggleRules = {
+                                                     expandedRulesId = if (expandedRulesId == ch.id) null else ch.id
+                                                 },
+                                                 onJoin = { viewModel.joinChallenge(ch) },
+                                                 onLogProgress = { delta, markDone ->
+                                                     viewModel.logChallengeProgress(ch, delta, markDone)
+                                                 },
+                                                 onLeave = { viewModel.leaveChallenge(ch) },
+                                                 onDelete = { viewModel.deleteChallenge(ch) },
+                                                 onCopyInviteCode = { code ->
+                                                     clipboard.setText(AnnotatedString(code))
+                                                     viewModel.showMessage("Copied invite code $code")
+                                                 },
+                                                 onToggleReport = {
+                                                     reportingChallengeId = if (reportingChallengeId == ch.id) null else ch.id
+                                                 },
+                                                 onSubmitReport = { type, id, reason, details ->
+                                                     viewModel.submitReportOrAppeal(type, id, reason, details)
+                                                     reportingChallengeId = null
+                                                 },
+                                                 modifier = Modifier.animateItem()
+                                             )
+                                         }
+                                     }
+
+                                     if (officialList.isEmpty() && communityList.isEmpty()) {
+                                         item(key = "challenges_empty") {
+                                             EmptyStateCard(
+                                                 icon = Icons.Default.EmojiEvents,
+                                                 title = "No challenges found",
+                                                 actionLabel = "Create Challenge",
+                                                 onAction = { composerMode = CommunityComposerMode.NewChallenge }
+                                             )
+                                         }
+                                     }
+                                 }
+                             }
+
+                             1 -> {
+                                 var searchQuery by remember { mutableStateOf("") }
+                                 var confirmRemoveFriend by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+                                 val suggestedStudents = remember(data.publicLeaderboard, data.friendships, data.userId) {
+                                     val linkedIds = data.friendships.flatMap { it.userIds }.toSet()
+                                     data.publicLeaderboard.filter {
+                                         it.userId.isNotBlank() && it.userId != data.userId && it.userId !in linkedIds
+                                     }.take(4)
+                                 }
+
+                                 LazyColumn(
+                                     modifier = Modifier.fillMaxSize(),
+                                     contentPadding = PaddingValues(16.dp),
+                                     verticalArrangement = Arrangement.spacedBy(12.dp)
+                                 ) {
+                                     item(key = "groups_header") {
+                                         Row(
+                                             modifier = Modifier.fillMaxWidth(),
+                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                             verticalAlignment = Alignment.CenterVertically
+                                         ) {
+                                             Text(
+                                                 text = "Groups (${data.studyGroups.size})",
+                                                 style = MaterialTheme.typography.titleLarge,
+                                                 fontWeight = FontWeight.Bold,
+                                                 maxLines = 1,
+                                                 overflow = TextOverflow.Ellipsis,
+                                                 modifier = Modifier.weight(1f)
+                                             )
+                                             OutlinedButton(
+                                                 onClick = {
+                                                     groupCodeInput = ""
+                                                     showJoinGroupCodeDialog = true
+                                                 },
+                                                 shape = ControlShape,
+                                                 contentPadding = PaddingValues(horizontal = 12.dp),
+                                                 modifier = Modifier
+                                                     .height(48.dp)
+                                                     .testTag("join_group_code_button")
+                                             ) {
+                                                 Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                 Spacer(Modifier.width(4.dp))
+                                                 Text("Join", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                             }
+                                             Button(
+                                                 onClick = { composerMode = CommunityComposerMode.NewGroup },
+                                                 shape = ControlShape,
+                                                 contentPadding = PaddingValues(horizontal = 14.dp),
+                                                 modifier = Modifier
+                                                     .height(48.dp)
+                                                     .testTag("new_group_button")
+                                             ) {
+                                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                 Spacer(Modifier.width(4.dp))
+                                                 Text("Create", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                             }
+                                         }
+                                     }
+
+                                     if (data.studyGroups.isEmpty()) {
+                                         item(key = "groups_empty") {
+                                             EmptyStateCard(
+                                                 icon = Icons.Default.Groups,
+                                                 title = "No groups yet",
+                                                 actionLabel = "Create Group",
+                                                 onAction = { composerMode = CommunityComposerMode.NewGroup }
+                                             )
+                                         }
+                                     } else {
+                                         items(data.studyGroups, key = { "grp_${it.id}" }) { grp ->
+                                             ChallengeGroupListCard(
+                                                 group = grp,
+                                                 currentUserId = data.userId,
+                                                 onClick = {
+                                                     viewModel.selectGroup(grp.id)
+                                                     composerMode = CommunityComposerMode.OpenGroupThread(grp.id)
+                                                 },
+                                                 modifier = Modifier.animateItem()
+                                             )
+                                         }
+                                     }
+
+                                     item(key = "search_header") {
+                                         SectionHeader(title = "Find Students")
+                                     }
+
+                                     item(key = "search_bar") {
+                                         Row(
+                                             modifier = Modifier.fillMaxWidth(),
+                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                             verticalAlignment = Alignment.CenterVertically
+                                         ) {
+                                             OutlinedTextField(
+                                                 value = searchQuery,
+                                                 onValueChange = { searchQuery = it },
+                                                 label = { Text("Name, @handle, or college") },
+                                                 singleLine = true,
+                                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                                 keyboardActions = KeyboardActions(
+                                                     onSearch = { viewModel.searchStudents(searchQuery) }
+                                                 ),
+                                                 shape = ControlShape,
+                                                 modifier = Modifier
+                                                     .weight(1f)
+                                                     .testTag("student_search_input")
+                                             )
+                                             val searchInteraction = remember { MutableInteractionSource() }
+                                             Button(
+                                                 onClick = { viewModel.searchStudents(searchQuery) },
+                                                 interactionSource = searchInteraction,
+                                                 shape = ControlShape,
+                                                 modifier = Modifier
+                                                     .height(48.dp)
+                                                     .pressScale(searchInteraction)
+                                                     .testTag("student_search_button")
+                                             ) {
+                                                 if (isSearching) {
+                                                     CircularProgressIndicator(
+                                                         modifier = Modifier.size(18.dp),
+                                                         strokeWidth = 2.dp
+                                                     )
+                                                 } else {
+                                                     Icon(Icons.Default.Search, contentDescription = "Search")
+                                                 }
+                                             }
+                                         }
+                                     }
+
+                                     val visibleStudents = if (searchResults.isNotEmpty() || searchQuery.isNotBlank()) {
+                                         searchResults
+                                     } else {
+                                         suggestedStudents
+                                     }
+
+                                     if (searchResults.isEmpty() && searchQuery.isBlank() && suggestedStudents.isNotEmpty()) {
+                                         item(key = "suggested_students_hdr") {
+                                             Text(
+                                                 text = "Active Students",
+                                                 style = MaterialTheme.typography.labelLarge,
+                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                                             )
+                                         }
+                                     }
+
+                                     if (visibleStudents.isNotEmpty()) {
+                                         items(visibleStudents, key = { "sr_${it.userId}" }) { student ->
+                                             val existingFriendship = data.friendships.firstOrNull { it.userIds.contains(student.userId) }
+                                             val formattedCollege = formatUniversityName(student.collegeName)
+                                             Surface(
+                                                 shape = CardShape,
+                                                 color = MaterialTheme.colorScheme.surface,
+                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                             ) {
+                                                 Row(
+                                                     modifier = Modifier
+                                                         .fillMaxWidth()
+                                                         .padding(14.dp),
+                                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                     verticalAlignment = Alignment.CenterVertically
+                                                 ) {
+                                                     UserAvatar(
+                                                         photoBase64 = student.avatarPhotoBase64,
+                                                         avatarColorHex = student.avatarColorHex,
+                                                         displayName = student.displayName,
+                                                         size = 42.dp
+                                                     )
+                                                     Column(
+                                                         modifier = Modifier.weight(1f),
+                                                         verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                     ) {
+                                                         Text(
+                                                             text = student.displayName,
+                                                             style = MaterialTheme.typography.titleSmall,
+                                                             fontWeight = FontWeight.Bold,
+                                                             maxLines = 1,
+                                                             overflow = TextOverflow.Ellipsis
+                                                         )
+                                                         Text(
+                                                             text = buildString {
+                                                                 append("@${student.username} · LV ${student.level}")
+                                                                 if (formattedCollege.isNotBlank()) {
+                                                                     append(" · $formattedCollege")
+                                                                 }
+                                                             },
+                                                             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                             maxLines = 1,
+                                                             overflow = TextOverflow.Ellipsis
+                                                         )
+                                                     }
+                                                     when {
+                                                         existingFriendship == null -> {
+                                                             OutlinedButton(
+                                                                 onClick = { viewModel.sendFriendRequest(student) },
+                                                                 shape = ControlShape,
+                                                                 modifier = Modifier.height(48.dp)
+                                                             ) {
+                                                                 Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                                 Spacer(Modifier.width(4.dp))
+                                                                 Text("Add", maxLines = 1, softWrap = false)
+                                                             }
+                                                         }
+                                                         existingFriendship.status == "PENDING" && existingFriendship.recipientId == data.userId -> {
+                                                             Button(
+                                                                 onClick = { viewModel.respondFriendRequest(existingFriendship.id, true) },
+                                                                 shape = ControlShape,
+                                                                 modifier = Modifier.height(48.dp)
+                                                             ) {
+                                                                 Text("Accept", maxLines = 1, softWrap = false)
+                                                             }
+                                                         }
+                                                         existingFriendship.status == "PENDING" -> {
+                                                             OutlinedButton(
+                                                                 enabled = false,
+                                                                 onClick = {},
+                                                                 shape = ControlShape,
+                                                                 modifier = Modifier.height(48.dp)
+                                                             ) {
+                                                                 Text("Sent", maxLines = 1, softWrap = false)
+                                                             }
+                                                         }
+                                                         else -> {
+                                                             OutlinedButton(
+                                                                 enabled = false,
+                                                                 onClick = {},
+                                                                 shape = ControlShape,
+                                                                 modifier = Modifier.height(48.dp)
+                                                             ) {
+                                                                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                                 Spacer(Modifier.width(4.dp))
+                                                                 Text("Friends", maxLines = 1, softWrap = false)
+                                                             }
+                                                         }
+                                                     }
+                                                 }
+                                             }
+                                         }
+                                     }
+
+                                     val incoming = data.friendships.filter { it.status == "PENDING" && it.recipientId == data.userId }
+                                     val outgoing = data.friendships.filter { it.status == "PENDING" && it.requesterId == data.userId }
+                                     val accepted = data.friendships.filter { it.status == "ACCEPTED" }
+                                     if (incoming.isNotEmpty()) {
+                                         item(key = "incoming_reqs") {
+                                             SectionHeader(title = "Incoming Requests (${incoming.size})")
+                                         }
+                                         items(incoming, key = { "req_${it.id}" }) { req ->
+                                             Surface(
+                                                 shape = CardShape,
+                                                 color = MaterialTheme.colorScheme.surface,
+                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                             ) {
+                                                 Row(
+                                                     modifier = Modifier
+                                                         .fillMaxWidth()
+                                                         .padding(14.dp),
+                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                     verticalAlignment = Alignment.CenterVertically
+                                                 ) {
+                                                     Text(
+                                                         text = req.requesterName,
+                                                         style = MaterialTheme.typography.titleSmall,
+                                                         fontWeight = FontWeight.SemiBold,
+                                                         maxLines = 1,
+                                                         overflow = TextOverflow.Ellipsis,
+                                                         modifier = Modifier.weight(1f)
+                                                     )
+                                                     TextButton(
+                                                         onClick = { viewModel.respondFriendRequest(req.id, false) },
+                                                         shape = ControlShape,
+                                                         modifier = Modifier.height(48.dp)
+                                                     ) {
+                                                         Text("Decline", maxLines = 1, softWrap = false)
+                                                     }
+                                                     Button(
+                                                         onClick = { viewModel.respondFriendRequest(req.id, true) },
+                                                         shape = ControlShape,
+                                                         modifier = Modifier.height(48.dp)
+                                                     ) {
+                                                         Text("Accept", maxLines = 1, softWrap = false)
+                                                     }
+                                                 }
+                                             }
+                                         }
+                                     }
+
+                                     if (outgoing.isNotEmpty()) {
+                                         item(key = "outgoing_reqs") {
+                                             SectionHeader(title = "Sent Requests (${outgoing.size})")
+                                         }
+                                         items(outgoing, key = { "sent_${it.id}" }) { req ->
+                                             Surface(
+                                                 shape = CardShape,
+                                                 color = MaterialTheme.colorScheme.surface,
+                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                             ) {
+                                                 Row(
+                                                     modifier = Modifier
+                                                         .fillMaxWidth()
+                                                         .padding(14.dp),
+                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                     verticalAlignment = Alignment.CenterVertically
+                                                 ) {
+                                                     Text(
+                                                         text = req.recipientName,
+                                                         style = MaterialTheme.typography.titleSmall,
+                                                         fontWeight = FontWeight.SemiBold,
+                                                         maxLines = 1,
+                                                         overflow = TextOverflow.Ellipsis,
+                                                         modifier = Modifier.weight(1f)
+                                                     )
+                                                     OutlinedButton(
+                                                         onClick = {
+                                                             viewModel.removeOrCancelFriendship(req.id, "Friend request cancelled.")
+                                                         },
+                                                         shape = ControlShape,
+                                                         modifier = Modifier.height(48.dp)
+                                                     ) {
+                                                         Text("Cancel", maxLines = 1, softWrap = false)
+                                                     }
+                                                 }
+                                             }
+                                         }
+                                     }
+
+                                     item(key = "friends_header") {
+                                         SectionHeader(title = "Friends (${accepted.size})")
+                                     }
+                                     if (accepted.isEmpty()) {
+                                         item(key = "friends_empty") {
+                                             EmptyStateCard(
+                                                 icon = Icons.Default.PersonAdd,
+                                                 title = "No friends yet"
+                                             )
+                                         }
+                                     } else {
+                                         items(accepted, key = { "fr_${it.id}" }) { fr ->
+                                             val friendName = if (fr.requesterId == data.userId) fr.recipientName else fr.requesterName
+                                             Surface(
+                                                 shape = CardShape,
+                                                 color = MaterialTheme.colorScheme.surface,
+                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                             ) {
+                                                 Row(
+                                                     modifier = Modifier
+                                                         .fillMaxWidth()
+                                                         .padding(14.dp),
+                                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                     verticalAlignment = Alignment.CenterVertically
+                                                 ) {
+                                                     UserAvatar(
+                                                         photoBase64 = null,
+                                                         avatarColorHex = "#22C55E",
+                                                         displayName = friendName,
+                                                         size = 38.dp
+                                                     )
+                                                     Text(
+                                                         text = friendName,
+                                                         style = MaterialTheme.typography.titleSmall,
+                                                         fontWeight = FontWeight.SemiBold,
+                                                         maxLines = 1,
+                                                         overflow = TextOverflow.Ellipsis,
+                                                         modifier = Modifier.weight(1f)
+                                                     )
+                                                     StatBadgeChip(
+                                                         icon = Icons.Default.Check,
+                                                         label = "Connected",
+                                                         containerColor = BrandGreenSoft,
+                                                         contentColor = BrandGreen
+                                                     )
+                                                     IconButton(
+                                                         onClick = { confirmRemoveFriend = fr.id to friendName },
+                                                         modifier = Modifier.minimumInteractiveComponentSize()
+                                                     ) {
+                                                         Icon(
+                                                             imageVector = Icons.Default.Close,
+                                                             contentDescription = "Remove friend",
+                                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                             modifier = Modifier.size(18.dp)
+                                                         )
+                                                     }
+                                                 }
+                                             }
+                                         }
+                                     }
+
+                                     confirmRemoveFriend?.let { (friendshipId, friendName) ->
+                                         item(key = "remove_friend_dialog") {
+                                             AlertDialog(
+                                                 onDismissRequest = { confirmRemoveFriend = null },
+                                                 title = { Text("Remove $friendName?") },
+                                                 text = { Text("Remove from your friends list?") },
+                                                 confirmButton = {
+                                                     Button(
+                                                         onClick = {
+                                                             confirmRemoveFriend = null
+                                                             viewModel.removeOrCancelFriendship(friendshipId, "Removed $friendName.")
+                                                         }
+                                                     ) {
+                                                         Text("Remove")
+                                                     }
+                                                 },
+                                                 dismissButton = {
+                                                     TextButton(onClick = { confirmRemoveFriend = null }) {
+                                                         Text("Cancel")
+                                                     }
+                                                 }
+                                             )
+                                         }
+                                     }
+
+                                    item(key = "invite_classmates_card") {
+                                        val handle = data.profile?.username?.takeIf { it.isNotBlank() } ?: "student"
+                                        val activeGroup = data.studyGroups.firstOrNull()
+                                        val collegeLabel = formatUniversityName(data.profile?.collegeName.orEmpty())
+                                        Surface(
+                                            shape = CardShape,
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(42.dp)
+                                                            .clip(ControlShape)
+                                                            .background(MaterialTheme.colorScheme.primaryContainer)
+                                                            .border(1.dp, MaterialTheme.colorScheme.outline, ControlShape),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Share,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(20.dp)
+                                                        )
+                                                    }
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Invite Classmates",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = buildString {
+                                                                append("@$handle")
+                                                                if (collegeLabel.isNotBlank()) append(" · $collegeLabel")
+                                                                if (activeGroup != null && activeGroup.inviteCode.isNotBlank()) {
+                                                                    append(" · ${activeGroup.inviteCode}")
+                                                                }
+                                                            },
+                                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                val shareInteraction = remember { MutableInteractionSource() }
+                                                Button(
+                                                    onClick = {
+                                                        val inviteText = buildString {
+                                                            append("Join me on HabitQuest (@$handle)")
+                                                            if (collegeLabel.isNotBlank()) append(" at $collegeLabel")
+                                                            if (activeGroup != null && activeGroup.inviteCode.isNotBlank()) {
+                                                                append(" — Group \"${activeGroup.name}\" (Code: ${activeGroup.inviteCode})")
+                                                            }
+                                                            append(": https://habitquest.app/invite/$handle")
+                                                        }
+                                                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                            type = "text/plain"
+                                                            putExtra(Intent.EXTRA_SUBJECT, "Join my HabitQuest squad")
+                                                            putExtra(Intent.EXTRA_TEXT, inviteText)
+                                                        }
+                                                        context.startActivity(Intent.createChooser(sendIntent, "Invite Classmates"))
+                                                    },
+                                                    interactionSource = shareInteraction,
+                                                    shape = ControlShape,
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = MaterialTheme.colorScheme.primary,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(48.dp)
+                                                        .pressScale(shareInteraction)
+                                                        .testTag("share_invite_link_button")
+                                                ) {
+                                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Text("Share Invite Link", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            else -> {
+                                val sortedColleges = remember(data.colleges, data.profile?.verifiedCollegeId) {
+                                    data.colleges.sortedByDescending { it.id == data.profile?.verifiedCollegeId }
+                                }
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    item(key = "colleges_header") {
+                                        SectionHeader(
+                                            title = "Campuses",
+                                            actionLabel = "+ Request",
+                                            onAction = { composerMode = CommunityComposerMode.RequestCampus }
+                                        )
+                                    }
+
+                                    if (sortedColleges.isEmpty()) {
+                                        item(key = "colleges_empty") {
+                                            EmptyStateCard(
+                                                icon = Icons.Default.School,
+                                                title = "No verified campuses",
+                                                actionLabel = "Request Verification",
+                                                onAction = { composerMode = CommunityComposerMode.RequestCampus }
+                                            )
+                                        }
+                                    } else {
+                                        items(sortedColleges, key = { it.id }) { col ->
+                                            val isMember = data.profile?.verifiedCollegeId == col.id
+                                            val displayCampusName = formatUniversityName(col.name)
+                                            val orgReq = data.myOrganiserRequests.firstOrNull { it.collegeId == col.id }
+                                            val isOrganiserOfCampus = col.organiserUids.contains(data.userId) || canCreateOfficial
+
+                                            Surface(
+                                                shape = CardShape,
+                                                color = MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(
+                                                    width = if (isMember) 1.5.dp else 1.dp,
+                                                    color = if (isMember) BrandGreen else MaterialTheme.colorScheme.outline
+                                                )
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(16.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Column(
+                                                            modifier = Modifier.weight(1f),
+                                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                        ) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = displayCampusName,
+                                                                    style = MaterialTheme.typography.titleMedium,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f, fill = false)
+                                                                )
+                                                                Icon(
+                                                                    imageVector = Icons.Default.Verified,
+                                                                    contentDescription = "Verified campus",
+                                                                    tint = BrandGreen,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                            val studentLabel = if (col.memberCount == 1L) "1 student" else "${col.memberCount} students"
+                                                            Text(
+                                                                text = "${formatUniversityName(col.city)} · $studentLabel",
+                                                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                        Spacer(Modifier.width(8.dp))
+                                                        if (isMember) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                StatBadgeChip(
+                                                                    icon = Icons.Default.CheckCircle,
+                                                                    label = "Joined",
+                                                                    containerColor = BrandGreenSoft,
+                                                                    contentColor = BrandGreen
+                                                                )
+                                                                TextButton(
+                                                                    onClick = { viewModel.leaveVerifiedCollege() },
+                                                                    shape = ControlShape,
+                                                                    modifier = Modifier.height(40.dp)
+                                                                ) {
+                                                                    Text("Leave", color = RedAlert, fontWeight = FontWeight.SemiBold)
+                                                                }
+                                                            }
+                                                        } else {
+                                                            val joinCampusInteraction = remember { MutableInteractionSource() }
+                                                            Button(
+                                                                onClick = { viewModel.joinVerifiedCollege(col) },
+                                                                interactionSource = joinCampusInteraction,
+                                                                shape = ControlShape,
+                                                                colors = ButtonDefaults.buttonColors(
+                                                                    containerColor = MaterialTheme.colorScheme.primary,
+                                                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                                                ),
+                                                                modifier = Modifier
+                                                                    .height(48.dp)
+                                                                    .pressScale(joinCampusInteraction)
+                                                                    .testTag("join_campus_${col.id}")
+                                                            ) {
+                                                                Text("Join", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                            }
+                                                        }
+                                                    }
+
+                                                    if (col.departments.isNotEmpty()) {
+                                                        Text(
+                                                            text = "Departments · ${col.departments.joinToString(", ")}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    if (col.hostels.isNotEmpty()) {
+                                                        Text(
+                                                            text = "Hostels · ${col.hostels.joinToString(", ")}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+
+                                                    when {
+                                                        isOrganiserOfCampus -> {
+                                                            StatBadgeChip(
+                                                                icon = Icons.Default.Verified,
+                                                                label = "Verified Organiser",
+                                                                containerColor = BrandGreenSoft,
+                                                                contentColor = BrandGreen
+                                                            )
+                                                        }
+                                                        orgReq?.status == "PENDING" -> {
+                                                            StatBadgeChip(
+                                                                icon = Icons.Default.Check,
+                                                                label = "Organiser Application Pending",
+                                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                                contentColor = MaterialTheme.colorScheme.secondary
+                                                            )
+                                                        }
+                                                        else -> {
+                                                            OutlinedButton(
+                                                                onClick = { composerMode = CommunityComposerMode.ApplyOrganiser(col) },
+                                                                shape = ControlShape,
+                                                                modifier = Modifier.height(48.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = if (orgReq?.status == "REJECTED") "Re-apply as Organiser" else "Apply as Organiser",
+                                                                    maxLines = 1,
+                                                                    softWrap = false
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (data.myCampusRequests.isNotEmpty()) {
+                                        item(key = "my_campus_reqs_hdr") {
+                                            SectionHeader(title = "Campus Requests (${data.myCampusRequests.size})")
+                                        }
+                                        items(data.myCampusRequests, key = { "creq_${it.id}" }) { req ->
+                                            val (bgColor, txtColor) = when (req.status) {
+                                                "APPROVED" -> BrandGreenSoft to BrandGreen
+                                                "REJECTED" -> RedSoft to RedAlert
+                                                else -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
+                                            }
+                                            Surface(
+                                                shape = CardShape,
+                                                color = MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(14.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = formatUniversityName(req.collegeName),
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = formatUniversityName(req.city),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        color = bgColor,
+                                                        contentColor = txtColor,
+                                                        shape = ControlShape,
+                                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                                    ) {
+                                                        Text(
+                                                            text = req.status,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    item(key = "competitions_header") {
+                                        SectionHeader(
+                                            title = "Competitions",
+                                            actionLabel = "+ Host",
+                                            onAction = { composerMode = CommunityComposerMode.NewCompetition }
+                                        )
+                                    }
+
+                                    if (data.competitions.isEmpty()) {
+                                        item(key = "competitions_empty") {
+                                            EmptyStateCard(
+                                                icon = Icons.Default.EmojiEvents,
+                                                title = "No competitions",
+                                                actionLabel = "Host Competition",
+                                                onAction = { composerMode = CommunityComposerMode.NewCompetition }
+                                            )
+                                        }
+                                    } else {
+                                        items(data.competitions, key = { it.id }) { comp ->
+                                            CompetitionCard(
+                                                comp = comp,
+                                                data = data,
+                                                onJoin = { viewModel.joinCompetition(comp.id) },
+                                                onLeave = { viewModel.leaveCompetition(comp.id) },
+                                                onStart = { viewModel.updateCompetitionStatus(comp.id, "ACTIVE") },
+                                                onFinish = { winner ->
+                                                    viewModel.updateCompetitionStatus(comp.id, "COMPLETED", winner)
+                                                },
+                                                onDelete = { viewModel.deleteCompetition(comp.id) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showJoinChallengeCodeDialog) {
+        AlertDialog(
+            onDismissRequest = { showJoinChallengeCodeDialog = false },
+            title = { Text("Join Challenge by Code") },
+            text = {
+                OutlinedTextField(
+                    value = challengeCodeInput,
+                    onValueChange = { challengeCodeInput = it.uppercase().take(12) },
+                    label = { Text("Invite code (e.g. READ7)") },
+                    singleLine = true,
+                    shape = ControlShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("challenge_code_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = challengeCodeInput.trim().length >= 4,
+                    onClick = {
+                        val code = challengeCodeInput.trim()
+                        showJoinChallengeCodeDialog = false
+                        viewModel.joinChallengeByInviteCode(code)
+                    }
                 ) {
-                    item {
+                    Text("Join")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJoinChallengeCodeDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showJoinGroupCodeDialog) {
+        AlertDialog(
+            onDismissRequest = { showJoinGroupCodeDialog = false },
+            title = { Text("Join Study Group") },
+            text = {
+                OutlinedTextField(
+                    value = groupCodeInput,
+                    onValueChange = { groupCodeInput = it.uppercase().take(12) },
+                    label = { Text("Group invite code") },
+                    singleLine = true,
+                    shape = ControlShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("group_code_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = groupCodeInput.trim().length >= 4,
+                    onClick = {
+                        val code = groupCodeInput.trim()
+                        showJoinGroupCodeDialog = false
+                        viewModel.joinGroupByInviteCode(code)
+                    }
+                ) {
+                    Text("Join Group")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJoinGroupCodeDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ChallengeGroupListCard(
+    group: StudyGroup,
+    currentUserId: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val initials = remember(group.name) {
+        val parts = group.name.trim().split(" ").filter { it.isNotBlank() }
+        when {
+            parts.size >= 2 -> "${parts[0].first()}${parts[1].first()}".uppercase()
+            parts.isNotEmpty() -> parts[0].take(2).uppercase()
+            else -> "CG"
+        }
+    }
+    val memberPreview = remember(group.memberIds, group.memberNames, currentUserId) {
+        group.memberIds.take(4).joinToString(", ") { uid ->
+            if (uid == currentUserId) "You" else group.memberNames[uid]?.ifBlank { "Member" } ?: "Member"
+        }
+    }
+
+    Surface(
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(CardShape)
+            .bounceClick(pressedScale = 0.97f, onClick = onClick)
+            .testTag("open_group_${group.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(ControlShape)
+                    .background(BrandGreenSoft)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, ControlShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initials,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = BrandGreen
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = group.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (group.leaderId == currentUserId) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = BrandGreen,
+                            shape = ControlShape,
+                            border = BorderStroke(1.dp, BrandGreen.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "Creator",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                val memberCountLabel = if (group.memberIds.size == 1) "1 member" else "${group.memberIds.size} members"
+                Text(
+                    text = "$memberCountLabel · $memberPreview",
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "Open group",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompetitionCard(
+    comp: Competition,
+    data: HabitQuestDashboardData,
+    onJoin: () -> Unit,
+    onLeave: () -> Unit,
+    onStart: () -> Unit,
+    onFinish: (winnerName: String) -> Unit,
+    onDelete: () -> Unit
+) {
+    val entered = comp.participantUids.contains(data.userId)
+    val isOrganiser = comp.organiserId == data.userId || data.isAdmin
+    val isCompleted = comp.status == "COMPLETED"
+    var showStandings by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val standings = remember(comp.participantUids, data.publicLeaderboard, data.profile, data.friendships, data.userId) {
+        val byId = data.publicLeaderboard.associateBy { it.userId }
+        val friendNames = data.friendships.associate { fr ->
+            if (fr.requesterId == data.userId) fr.recipientId to fr.recipientName else fr.requesterId to fr.requesterName
+        }
+        comp.participantUids.map { uid ->
+            val user = when {
+                uid == data.userId -> data.profile
+                else -> byId[uid]
+            }
+            val name = when {
+                uid == data.userId -> data.profile?.displayName?.ifBlank { "You" } ?: "You"
+                user != null -> user.displayName.ifBlank { user.username.ifBlank { "Student" } }
+                else -> friendNames[uid]?.ifBlank { "Student" } ?: "Student"
+            }
+            Triple(uid, name, user?.xp ?: 0L)
+        }.sortedByDescending { it.third }
+    }
+    val topLeaderName = standings.firstOrNull()?.second ?: data.profile?.displayName ?: "Winner"
+
+    Surface(
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (comp.status == "ACTIVE") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .padding(16.dp)
+                .animateContentSize(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = comp.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Surface(
+                        color = when (comp.status) {
+                            "ACTIVE" -> BrandGreenSoft
+                            "COMPLETED" -> MaterialTheme.colorScheme.secondaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        contentColor = when (comp.status) {
+                            "ACTIVE" -> BrandGreen
+                            "COMPLETED" -> MaterialTheme.colorScheme.secondary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        shape = ControlShape
+                    ) {
+                        Text(
+                            text = comp.status,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                StatBadgeChip(
+                    icon = Icons.Default.EmojiEvents,
+                    label = comp.scope,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.secondary
+                )
+            }
+
+            if (comp.description.isNotBlank()) {
+                Text(
+                    text = comp.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = comp.rulesSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            if (isCompleted && comp.winnerName.isNotBlank()) {
+                StatBadgeChip(
+                    icon = Icons.Default.EmojiEvents,
+                    label = "Winner: ${comp.winnerName}",
+                    containerColor = BrandGreenSoft,
+                    contentColor = BrandGreen
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val entrantLabel = if (comp.participantUids.size == 1) "1 entrant" else "${comp.participantUids.size} entrants"
+                TextButton(
+                    onClick = { showStandings = !showStandings },
+                    shape = ControlShape,
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.height(40.dp)
+                ) {
+                    Text(
+                        text = if (showStandings) "Hide Standings" else "$entrantLabel · Standings",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isOrganiser) {
+                        if (comp.status == "OPEN") {
+                            OutlinedButton(
+                                onClick = onStart,
+                                shape = ControlShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.height(44.dp)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Start", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                        if (!isCompleted) {
+                            OutlinedButton(
+                                onClick = { onFinish(topLeaderName) },
+                                shape = ControlShape,
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.height(44.dp)
+                            ) {
+                                Text("Finish", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                        IconButton(
+                            onClick = { confirmDelete = true },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete competition", tint = RedAlert, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    if (!isCompleted) {
+                        if (entered) {
+                            if (comp.organiserId != data.userId) {
+                                OutlinedButton(
+                                    onClick = onLeave,
+                                    shape = ControlShape,
+                                    modifier = Modifier.height(44.dp)
+                                ) {
+                                    Text("Withdraw", maxLines = 1, softWrap = false)
+                                }
+                            } else {
+                                StatBadgeChip(
+                                    icon = Icons.Default.Check,
+                                    label = "Hosting",
+                                    containerColor = BrandGreenSoft,
+                                    contentColor = BrandGreen
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = onJoin,
+                                shape = ControlShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.height(44.dp)
+                            ) {
+                                Text("Join", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showStandings) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+                    standings.forEachIndexed { idx, (uid, name, xp) ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Challenge Centre", style = MaterialTheme.typography.titleLarge)
-                                Text(
-                                    "Preview rules before joining · Single XP per verified activity",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Button(
-                                onClick = { showCreateChallengeDialog = true },
-                                modifier = Modifier.testTag("new_challenge_button")
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Create")
-                            }
-                        }
-                    }
-
-                    items(data.challenges, key = { it.id }) { ch ->
-                        val mem = membershipsById[ch.id]
-                        val isJoined = mem != null && mem.status != "LEFT"
-                        ChallengeCard(
-                            challenge = ch,
-                            currentProgress = mem?.currentProgress ?: 0L,
-                            membershipStatus = mem?.status,
-                            isJoined = isJoined,
-                            onPreviewRules = { rulePreviewChallenge = ch },
-                            onLeave = { viewModel.leaveChallenge(ch.id) },
-                            onReport = { reportingChallenge = ch }
-                        )
-                    }
-                }
-            }
-
-            1 -> {
-                var searchQuery by remember { mutableStateOf("") }
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    item {
-                        SectionHeader(
-                            title = "Find Students",
-                            subtitle = "Only public profiles appear in student search (Rule 6)"
-                        )
-                    }
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                label = { Text("Search username, name, or college") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).testTag("student_search_input")
+                            Text(
+                                text = "#${idx + 1} ${if (uid == data.userId) "$name (You)" else name}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (uid == data.userId) FontWeight.Bold else FontWeight.Normal,
+                                color = if (uid == data.userId) BrandGreen else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
-                            Button(
-                                onClick = { viewModel.searchStudents(searchQuery) },
-                                modifier = Modifier.height(54.dp).testTag("student_search_button")
-                            ) {
-                                if (isSearching) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Default.Search, contentDescription = "Search")
-                                }
-                            }
-                        }
-                    }
-
-                    if (searchResults.isNotEmpty()) {
-                        items(searchResults, key = { "sr_${it.userId}" }) { student ->
-                            val alreadyLinked = data.friendships.any { it.userIds.contains(student.userId) }
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(student.displayName, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            "@${student.username} · Lvl ${student.level} ${student.collegeName}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        enabled = !alreadyLinked,
-                                        onClick = { viewModel.sendFriendRequest(student) }
-                                    ) {
-                                        Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(if (alreadyLinked) "Linked" else "Add")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Friend Requests & Friends
-                    val incoming = data.friendships.filter { it.status == "PENDING" && it.recipientId == data.userId }
-                    val accepted = data.friendships.filter { it.status == "ACCEPTED" }
-                    if (incoming.isNotEmpty()) {
-                        item { SectionHeader(title = "Incoming Friend Requests (${incoming.size})") }
-                        items(incoming, key = { "req_${it.id}" }) { req ->
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("${req.requesterName} wants to connect", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        TextButton(onClick = { viewModel.respondFriendRequest(req.id, false) }) { Text("Decline") }
-                                        Button(onClick = { viewModel.respondFriendRequest(req.id, true) }) { Text("Accept") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        SectionHeader(title = "Friends (${accepted.size})", subtitle = "Only shared habits and public stats are visible")
-                    }
-                    if (accepted.isEmpty()) {
-                        item {
-                            EmptyStateCard(
-                                icon = Icons.Default.Groups,
-                                title = "No friends connected yet",
-                                message = "Search for classmates above to share milestones and study goals."
+                            Text(
+                                text = "$xp ${comp.targetUnit}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.secondary
                             )
-                        }
-                    } else {
-                        items(accepted, key = { "fr_${it.id}" }) { fr ->
-                            val friendName = if (fr.requesterId == data.userId) fr.recipientName else fr.requesterName
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(friendName, style = MaterialTheme.typography.titleSmall)
-                                    StatBadgeChip(
-                                        icon = Icons.Default.Check,
-                                        label = "Connected",
-                                        containerColor = EmeraldSoft,
-                                        contentColor = EmeraldSuccess
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Private Study Groups (SOC-09..16)
-                    item {
-                        SectionHeader(
-                            title = "Private Study Groups (${data.studyGroups.size})",
-                            subtitle = "Team up around a shared goal",
-                            actionLabel = "+ New Group",
-                            onAction = { showCreateGroupDialog = true }
-                        )
-                    }
-                    items(data.studyGroups, key = { "grp_${it.id}" }) { grp ->
-                        val ratio = (grp.sharedGoalProgress.toFloat() / grp.sharedGoalTarget.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(grp.name, style = MaterialTheme.typography.titleMedium)
-                                    Text("Code: ${grp.inviteCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                }
-                                Text(grp.sharedGoalTitle, style = MaterialTheme.typography.bodySmall)
-                                LinearProgressIndicator(
-                                    progress = { ratio },
-                                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)),
-                                    strokeCap = StrokeCap.Round
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        "${grp.sharedGoalProgress} / ${grp.sharedGoalTarget} ${grp.sharedGoalUnit}",
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                    OutlinedButton(onClick = { viewModel.contributeGroupGoal(grp.id, 1L) }) {
-                                        Text("+1 ${grp.sharedGoalUnit}")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            2 -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    item {
-                        SectionHeader(
-                            title = "Verified College Communities",
-                            subtitle = "Rule 5: Official college privileges require Admin verification"
-                        )
-                    }
-                    items(data.colleges, key = { it.id }) { col ->
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text(col.name, style = MaterialTheme.typography.titleMedium)
-                                            Icon(Icons.Default.Verified, contentDescription = "Verified college", tint = EmeraldSuccess, modifier = Modifier.size(16.dp))
-                                        }
-                                        Text("${col.city} · ${col.memberCount} students", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    if (!canCreateOfficial) {
-                                        OutlinedButton(onClick = { showOrganiserApplyCollege = col }) {
-                                            Text("Apply Organiser")
-                                        }
-                                    } else {
-                                        StatBadgeChip(
-                                            icon = Icons.Default.Verified,
-                                            label = "Organiser",
-                                            containerColor = EmeraldSoft,
-                                            contentColor = EmeraldSuccess
-                                        )
-                                    }
-                                }
-                                Text(
-                                    "Departments: ${col.departments.joinToString(", ")}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    "Hostels: ${col.hostels.joinToString(", ")}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    item {
-                        SectionHeader(
-                            title = "Campus & Friend Competitions",
-                            subtitle = "Transparent rules · Hostel & department leagues for approved organisers",
-                            actionLabel = "+ Host",
-                            onAction = { showCreateCompetitionDialog = true }
-                        )
-                    }
-
-                    if (data.competitions.isEmpty()) {
-                        item {
-                            EmptyStateCard(
-                                icon = Icons.Default.School,
-                                title = "No live competitions yet",
-                                message = "Host an Individual, Friends, or Campus league with transparent XP rules.",
-                                actionLabel = "Create Competition",
-                                onAction = { showCreateCompetitionDialog = true }
-                            )
-                        }
-                    } else {
-                        items(data.competitions, key = { it.id }) { comp ->
-                            val entered = comp.participantUids.contains(data.userId)
-                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(comp.title, style = MaterialTheme.typography.titleMedium)
-                                        StatBadgeChip(
-                                            icon = Icons.Default.EmojiEvents,
-                                            label = comp.scope,
-                                            containerColor = IndigoContainer,
-                                            contentColor = OnIndigoContainer
-                                        )
-                                    }
-                                    Text(comp.rulesSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("${comp.participantUids.size} entrants · ${comp.targetUnit}", style = MaterialTheme.typography.labelSmall)
-                                        Button(
-                                            enabled = !entered,
-                                            onClick = { viewModel.joinCompetition(comp.id) }
-                                        ) {
-                                            Text(if (entered) "Entered" else "Register")
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -436,134 +1724,25 @@ fun ChallengesCommunityScreen(
         }
     }
 
-    // Rule Preview Dialog (CHL-21)
-    rulePreviewChallenge?.let { ch ->
-        val joined = membershipsById[ch.id]?.let { it.status != "LEFT" } ?: false
+    if (confirmDelete) {
         AlertDialog(
-            onDismissRequest = { rulePreviewChallenge = null },
-            title = { Text("Challenge Rule Preview") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(ch.title, style = MaterialTheme.typography.titleMedium)
-                    Text(ch.description, style = MaterialTheme.typography.bodyMedium)
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Target: ${ch.targetValue} ${ch.unit} over ${ch.durationDays} days", style = MaterialTheme.typography.labelLarge)
-                            Text("Verification: ${ch.verificationMode} (Rule 8: lightweight unless justified)", style = MaterialTheme.typography.bodySmall)
-                            Text("Rules: ${ch.rulesSummary}", style = MaterialTheme.typography.bodySmall)
-                            Text("Completion Bonus: +${ch.xpReward} XP · +${ch.coinReward} virtual coins", style = MaterialTheme.typography.labelSmall, color = VioletXp)
-                        }
-                    }
-                }
-            },
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete \"${comp.title}\"?") },
+            text = { Text("Remove this competition and its standings?") },
             confirmButton = {
                 Button(
-                    enabled = !joined,
                     onClick = {
-                        viewModel.joinChallenge(ch)
-                        rulePreviewChallenge = null
-                    },
-                    modifier = Modifier.testTag("confirm_join_challenge_button")
+                        confirmDelete = false
+                        onDelete()
+                    }
                 ) {
-                    Text(if (joined) "Already Joined" else "Accept Rules & Join")
+                    Text("Delete")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { rulePreviewChallenge = null }) { Text("Close") }
-            }
-        )
-    }
-
-    if (showCreateChallengeDialog) {
-        CreateChallengeDialog(
-            canCreateOfficial = canCreateOfficial,
-            onDismiss = { showCreateChallengeDialog = false },
-            onCreate = { title, desc, cat, target, unit, days, rules, official ->
-                viewModel.createChallenge(
-                    title = title,
-                    description = desc,
-                    category = cat,
-                    targetValue = target,
-                    unit = unit,
-                    durationDays = days,
-                    visibility = "PUBLIC",
-                    verificationMode = VerificationMode.SELF,
-                    rulesSummary = rules,
-                    officialCollegeRequested = official
-                )
-                showCreateChallengeDialog = false
-            }
-        )
-    }
-
-    if (showCreateGroupDialog) {
-        CreateStudyGroupDialog(
-            onDismiss = { showCreateGroupDialog = false },
-            onCreate = { name, desc, goalTitle, target, unit ->
-                viewModel.createStudyGroup(name, desc, goalTitle, target, unit)
-                showCreateGroupDialog = false
-            }
-        )
-    }
-
-    showOrganiserApplyCollege?.let { col ->
-        var reason by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showOrganiserApplyCollege = null },
-            title = { Text("Apply as College Organiser") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("College: ${col.name}", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Rule 5: Students cannot self-approve. Platform administrators review and audit every request.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = reason,
-                        onValueChange = { reason = it },
-                        label = { Text("Your role / club / hostel leadership details") },
-                        minLines = 2,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text("Cancel")
                 }
-            },
-            confirmButton = {
-                Button(
-                    enabled = reason.trim().length >= 5,
-                    onClick = {
-                        viewModel.submitOrganiserRequest(col, reason)
-                        showOrganiserApplyCollege = null
-                    }
-                ) { Text("Submit Application") }
-            },
-            dismissButton = { TextButton(onClick = { showOrganiserApplyCollege = null }) { Text("Cancel") } }
-        )
-    }
-
-    if (showCreateCompetitionDialog) {
-        CreateCompetitionDialog(
-            canCreateCampusScope = canCreateOfficial,
-            onDismiss = { showCreateCompetitionDialog = false },
-            onCreate = { title, desc, scope, rules ->
-                viewModel.createCompetition(title, desc, scope, rules, "XP")
-                showCreateCompetitionDialog = false
-            }
-        )
-    }
-
-    reportingChallenge?.let { ch ->
-        ReportAppealDialog(
-            defaultTargetType = "CHALLENGE",
-            defaultTargetId = ch.id,
-            onDismiss = { reportingChallenge = null },
-            onSubmit = { type, id, reason, details ->
-                viewModel.submitReportOrAppeal(type, id, reason, details)
-                reportingChallenge = null
             }
         )
     }
@@ -575,20 +1754,48 @@ private fun ChallengeCard(
     currentProgress: Long,
     membershipStatus: String?,
     isJoined: Boolean,
-    onPreviewRules: () -> Unit,
+    canDelete: Boolean,
+    rulesExpanded: Boolean,
+    reportExpanded: Boolean,
+    onToggleRules: () -> Unit,
+    onJoin: () -> Unit,
+    onLogProgress: (delta: Long, markComplete: Boolean) -> Unit,
     onLeave: () -> Unit,
-    onReport: () -> Unit
+    onDelete: () -> Unit,
+    onCopyInviteCode: (String) -> Unit,
+    onToggleReport: () -> Unit,
+    onSubmitReport: (targetType: String, targetId: String, reason: String, details: String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val ratio = (currentProgress.toFloat() / challenge.targetValue.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+    val animatedRatio by animateFloatAsState(
+        targetValue = ratio,
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        label = "challengeProgress"
+    )
+    val isPlatform = challenge.creatorRole == ChallengeCreatorRole.PLATFORM.name
+    val isCompleted = membershipStatus == "COMPLETED"
     val badgeText = when {
-        challenge.officialCollege -> "OFFICIAL COLLEGE"
-        challenge.creatorRole == ChallengeCreatorRole.PLATFORM.name -> "PLATFORM"
-        else -> "STUDENT"
+        isPlatform -> "Official"
+        challenge.officialCollege -> "Campus"
+        else -> "Community"
     }
+    val step = when {
+        challenge.targetValue >= 100L -> 10L
+        challenge.targetValue >= 25L -> 5L
+        else -> 1L
+    }
+    var showCustomLogDialog by remember { mutableStateOf(false) }
+    var customDeltaStr by remember { mutableStateOf("") }
+    var confirmDeleteDialog by remember { mutableStateOf(false) }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)),
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (isPlatform) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline)
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -598,46 +1805,203 @@ private fun ChallengeCard(
             ) {
                 Surface(
                     color = when {
-                        challenge.officialCollege -> EmeraldSoft
-                        challenge.creatorRole == ChallengeCreatorRole.PLATFORM.name -> VioletSoft
-                        else -> AmberSoft
+                        challenge.officialCollege -> BrandGreenSoft
+                        isPlatform -> MaterialTheme.colorScheme.secondaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
                     },
-                    shape = RoundedCornerShape(8.dp)
+                    shape = ControlShape
                 ) {
                     Text(
                         text = "$badgeText · ${challenge.category}",
                         style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = when {
-                            challenge.officialCollege -> EmeraldSuccess
-                            challenge.creatorRole == ChallengeCreatorRole.PLATFORM.name -> VioletXp
-                            else -> AmberStreak
+                            challenge.officialCollege -> BrandGreen
+                            isPlatform -> MaterialTheme.colorScheme.secondary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
-                IconButton(onClick = onReport) {
-                    Icon(Icons.Default.Flag, contentDescription = "Report challenge", modifier = Modifier.size(18.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (canDelete) {
+                        IconButton(
+                            onClick = { confirmDeleteDialog = true },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("delete_challenge_${challenge.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete challenge",
+                                tint = RedAlert,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onToggleReport,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Flag,
+                            contentDescription = "Report challenge",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            Text(challenge.title, style = MaterialTheme.typography.titleMedium)
-            Text(challenge.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = challenge.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (challenge.description.isNotBlank()) {
+                    Text(
+                        text = challenge.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val joinedLabel = if (challenge.participantCount == 1L) "1 joined" else "${challenge.participantCount} joined"
+                Text(
+                    text = "By ${challenge.creatorName.ifBlank { "Member" }} · $joinedLabel",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = ControlShape,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Text(
+                        text = "${challenge.targetValue} ${challenge.unit} · ${challenge.durationDays}d",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                Text(
+                    text = "+${challenge.xpReward} XP · +${challenge.coinReward}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
 
             if (isJoined) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = if (membershipStatus == "COMPLETED") "Completed!" else "Progress: $currentProgress / ${challenge.targetValue} ${challenge.unit}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold
+                            text = if (isCompleted) {
+                                "${challenge.targetValue} / ${challenge.targetValue} ${challenge.unit}"
+                            } else {
+                                "$currentProgress / ${challenge.targetValue} ${challenge.unit}"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = if (isCompleted) BrandGreen else MaterialTheme.colorScheme.onSurface
                         )
-                        Text("+${challenge.xpReward} XP reward", style = MaterialTheme.typography.labelSmall, color = VioletXp)
+                        Text(
+                            text = "${(ratio * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     LinearProgressIndicator(
-                        progress = { ratio },
-                        modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)),
+                        progress = { animatedRatio },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = if (isCompleted) BrandGreen else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         strokeCap = StrokeCap.Round
                     )
+
+                    if (isCompleted) {
+                        StatBadgeChip(
+                            icon = Icons.Default.CheckCircle,
+                            label = "+${challenge.xpReward} XP Claimed",
+                            containerColor = BrandGreenSoft,
+                            contentColor = BrandGreen
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val stepInteraction = remember { MutableInteractionSource() }
+                            OutlinedButton(
+                                onClick = { onLogProgress(step, false) },
+                                interactionSource = stepInteraction,
+                                shape = ControlShape,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .pressScale(stepInteraction)
+                                    .testTag("step_challenge_${challenge.id}")
+                            ) {
+                                Text(
+                                    text = "+$step",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    customDeltaStr = ""
+                                    showCustomLogDialog = true
+                                },
+                                shape = ControlShape,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("custom_log_challenge_${challenge.id}")
+                            ) {
+                                Text("Log", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                            val doneInteraction = remember { MutableInteractionSource() }
+                            Button(
+                                onClick = { onLogProgress(challenge.targetValue, true) },
+                                interactionSource = doneInteraction,
+                                shape = ControlShape,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .height(48.dp)
+                                    .pressScale(doneInteraction)
+                                    .testTag("complete_challenge_${challenge.id}")
+                            ) {
+                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Done", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -646,185 +2010,153 @@ private fun ChallengeCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "${challenge.targetValue} ${challenge.unit} · ${challenge.durationDays}d",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (isJoined) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onPreviewRules) { Text("Rules") }
-                        if (membershipStatus != "COMPLETED") {
-                            TextButton(onClick = onLeave) { Text("Leave") }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onToggleRules,
+                        shape = ControlShape,
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text(if (rulesExpanded) "Hide Rules" else "Rules", maxLines = 1, softWrap = false)
+                    }
+                    if (challenge.inviteCode.isNotBlank()) {
+                        Surface(
+                            onClick = { onCopyInviteCode(challenge.inviteCode) },
+                            shape = ControlShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy invite code", modifier = Modifier.size(12.dp))
+                                Text(
+                                    text = challenge.inviteCode,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
-                } else {
-                    Button(
-                        onClick = onPreviewRules,
-                        modifier = Modifier.testTag("preview_join_challenge_${challenge.id}")
-                    ) {
-                        Text("Preview & Join")
+                    if (isJoined && !isCompleted) {
+                        TextButton(
+                            onClick = onLeave,
+                            shape = ControlShape,
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Text("Leave", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
+                if (!isJoined) {
+                    val joinInteraction = remember { MutableInteractionSource() }
+                    Button(
+                        onClick = onJoin,
+                        interactionSource = joinInteraction,
+                        shape = ControlShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .pressScale(joinInteraction)
+                            .testTag("confirm_join_challenge_${challenge.id}")
+                    ) {
+                        Text("Join", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = rulesExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+                    Text(
+                        text = challenge.rulesSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = reportExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                InlineReportCard(
+                    defaultTargetType = "CHALLENGE",
+                    defaultTargetId = challenge.id,
+                    onCancel = onToggleReport,
+                    onSubmit = onSubmitReport
+                )
             }
         }
     }
-}
 
-@Composable
-private fun CreateChallengeDialog(
-    canCreateOfficial: Boolean,
-    onDismiss: () -> Unit,
-    onCreate: (title: String, desc: String, cat: String, target: Long, unit: String, days: Long, rules: String, official: Boolean) -> Unit
-) {
-    var title by remember { mutableStateOf("") }
-    var desc by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("Study") }
-    var targetStr by remember { mutableStateOf("10") }
-    var unit by remember { mutableStateOf("sessions") }
-    var daysStr by remember { mutableStateOf("7") }
-    var rules by remember { mutableStateOf("Self-check daily progress. Duplicate XP prevented.") }
-    var official by remember { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Create Challenge") },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title (3+ chars)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description (3+ chars)") }, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = targetStr,
-                        onValueChange = { targetStr = it.filter { c -> c.isDigit() }.take(5) },
-                        label = { Text("Target") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("Unit") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
+    if (showCustomLogDialog) {
+        AlertDialog(
+            onDismissRequest = { showCustomLogDialog = false },
+            title = { Text("Log ${challenge.unit}") },
+            text = {
                 OutlinedTextField(
-                    value = daysStr,
-                    onValueChange = { daysStr = it.filter { c -> c.isDigit() }.take(3) },
-                    label = { Text("Duration (days)") },
+                    value = customDeltaStr,
+                    onValueChange = { customDeltaStr = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("Add ${challenge.unit} (now $currentProgress / ${challenge.targetValue})") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = ControlShape,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(value = rules, onValueChange = { rules = it }, label = { Text("Transparent rules") }, modifier = Modifier.fillMaxWidth())
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PlatformCatalogs.categories.take(5).forEach { cat ->
-                        FilterChip(selected = category == cat, onClick = { category = cat }, label = { Text(cat) })
+            },
+            confirmButton = {
+                Button(
+                    enabled = (customDeltaStr.toLongOrNull() ?: 0L) > 0L,
+                    onClick = {
+                        val delta = customDeltaStr.toLongOrNull() ?: 1L
+                        showCustomLogDialog = false
+                        onLogProgress(delta, false)
                     }
+                ) {
+                    Text("Add")
                 }
-                if (canCreateOfficial) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Official College Challenge", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = official, onCheckedChange = { official = it })
-                    }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomLogDialog = false }) {
+                    Text("Cancel")
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                enabled = title.trim().length >= 3 && desc.trim().length >= 3 && rules.trim().length >= 3 && unit.trim().isNotEmpty(),
-                onClick = {
-                    onCreate(
-                        title,
-                        desc,
-                        category,
-                        (targetStr.toLongOrNull() ?: 7L).coerceAtLeast(1L),
-                        unit,
-                        (daysStr.toLongOrNull() ?: 7L).coerceAtLeast(1L),
-                        rules,
-                        official
-                    )
-                }
-            ) { Text("Publish") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
-}
-
-@Composable
-private fun CreateStudyGroupDialog(
-    onDismiss: () -> Unit,
-    onCreate: (name: String, desc: String, goalTitle: String, target: Long, unit: String) -> Unit
-) {
-    var name by remember { mutableStateOf("") }
-    var desc by remember { mutableStateOf("") }
-    var goalTitle by remember { mutableStateOf("Weekly Group Study Target") }
-    var targetStr by remember { mutableStateOf("30") }
-    var unit by remember { mutableStateOf("sessions") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Create Private Study Group") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Group name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = goalTitle, onValueChange = { goalTitle = it }, label = { Text("Shared group goal") }, modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = targetStr,
-                        onValueChange = { targetStr = it.filter { c -> c.isDigit() }.take(5) },
-                        label = { Text("Target") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("Unit") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = name.trim().length >= 2 && unit.trim().isNotEmpty(),
-                onClick = { onCreate(name, desc, goalTitle, (targetStr.toLongOrNull() ?: 20L).coerceAtLeast(1L), unit) }
-            ) { Text("Create Group") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
-}
-
-@Composable
-private fun CreateCompetitionDialog(
-    canCreateCampusScope: Boolean,
-    onDismiss: () -> Unit,
-    onCreate: (title: String, desc: String, scope: CompetitionScope, rules: String) -> Unit
-) {
-    var title by remember { mutableStateOf("") }
-    var desc by remember { mutableStateOf("") }
-    var scope by remember { mutableStateOf(CompetitionScope.FRIENDS) }
-    var rules by remember { mutableStateOf("Ranked fairly by verified activity XP earned during event.") }
-
-    val availableScopes = if (canCreateCampusScope) {
-        CompetitionScope.entries
-    } else {
-        listOf(CompetitionScope.INDIVIDUAL, CompetitionScope.FRIENDS, CompetitionScope.GROUP)
+        )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Host Competition") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title (3+ chars)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description (3+ chars)") }, modifier = Modifier.fillMaxWidth())
-                Text("Competition Scope", style = MaterialTheme.typography.labelLarge)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    availableScopes.forEach { s ->
-                        FilterChip(selected = scope == s, onClick = { scope = s }, label = { Text(s.name) })
+    if (confirmDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteDialog = false },
+            title = { Text("Delete \"${challenge.title}\"?") },
+            text = { Text("This challenge will be removed from the Arena.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteDialog = false
+                        onDelete()
                     }
+                ) {
+                    Text("Delete")
                 }
-                OutlinedTextField(value = rules, onValueChange = { rules = it }, label = { Text("Rules & scoring") }, modifier = Modifier.fillMaxWidth())
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteDialog = false }) {
+                    Text("Cancel")
+                }
             }
-        },
-        confirmButton = {
-            Button(
-                enabled = title.trim().length >= 3 && desc.trim().length >= 3 && rules.trim().length >= 3,
-                onClick = { onCreate(title, desc, scope, rules) }
-            ) { Text("Launch") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
+        )
+    }
 }
