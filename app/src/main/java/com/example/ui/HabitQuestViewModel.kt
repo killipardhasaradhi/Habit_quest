@@ -2,15 +2,15 @@ package com.example.ui
 
 import android.content.Context
 import android.net.Uri
-import android.os.SystemClock
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.AccessibilityPrefs
 import com.example.core.AiUiState
-import com.example.core.AmbientSoundPlayer
 import com.example.core.CompletionChime
+import com.example.core.ConnectivityMonitor
+import com.example.core.FocusTimerController
 import com.example.core.FocusTrack
 import com.example.core.ImageUtils
 import com.example.core.OperationType
@@ -261,8 +261,14 @@ class HabitQuestViewModel(
     private val _selectedGroupId = MutableStateFlow<String?>(null)
     val selectedGroupId: StateFlow<String?> = _selectedGroupId.asStateFlow()
 
-    private val _focusTimerState = MutableStateFlow(FocusTimerUiState())
-    val focusTimerState: StateFlow<FocusTimerUiState> = _focusTimerState.asStateFlow()
+    val focusTimerState: StateFlow<FocusTimerUiState> = FocusTimerController.state
+
+    val isOnline: StateFlow<Boolean> = ConnectivityMonitor.observeIsOnline(appContext)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = ConnectivityMonitor.isCurrentlyOnline(appContext)
+        )
 
     private val _isDeletingAccount = MutableStateFlow(false)
     val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
@@ -270,9 +276,6 @@ class HabitQuestViewModel(
     private val _todayDateKey = MutableStateFlow(Engine2TrackingRepository.todayDateKey())
 
     private var aiCoachJob: Job? = null
-    private var focusTickerJob: Job? = null
-    private var focusEndElapsedMillis: Long = 0L
-    private val ambientPlayer = AmbientSoundPlayer()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val selectedGroupChallenges: StateFlow<List<GroupChallenge>> = _selectedGroupId
@@ -397,7 +400,10 @@ class HabitQuestViewModel(
             todayDateKey = dateKey
         )
     }
-        .onEach { WidgetSnapshotStore.saveFromDashboard(appContext, it) }
+        .onEach { data ->
+            WidgetSnapshotStore.saveFromDashboard(appContext, data)
+            reconcilePendingWidgetCompletions(data, delayBeforeWriteMs = 600L)
+        }
         .map<HabitQuestDashboardData, UiState<HabitQuestDashboardData>> { UiState.Success(it) }
         .catch { error ->
             val fsError = generateSequence(error) { it.cause }
@@ -414,6 +420,8 @@ class HabitQuestViewModel(
             initialValue = UiState.Loading
         )
 
+    private val inFlightWidgetSyncKeys = mutableSetOf<String>()
+
     init {
         viewModelScope.launch {
             val user = auth.currentUser
@@ -428,12 +436,96 @@ class HabitQuestViewModel(
                     .forEach { ReminderEngine.scheduleReminder(appContext, it) }
             }
         }
+        viewModelScope.launch {
+            WidgetSnapshotStore.widgetSyncSignals.collect {
+                delay(1200L)
+                currentData()?.let { data ->
+                    reconcilePendingWidgetCompletions(data, delayBeforeWriteMs = 0L)
+                }
+            }
+        }
+    }
+
+    private fun reconcilePendingWidgetCompletions(
+        data: HabitQuestDashboardData,
+        delayBeforeWriteMs: Long = 0L
+    ) {
+        val todayKey = data.todayDateKey
+        val pending = WidgetSnapshotStore.loadPendingCompletions(appContext, todayKey)
+        if (pending.isEmpty()) return
+
+        for (entry in pending) {
+            val key = "${entry.kind}_${entry.id}_$todayKey"
+            if (entry.kind == "TASK") {
+                val task = data.tasks.firstOrNull { it.id == entry.id }
+                if (task == null || task.completed || task.missed) {
+                    WidgetSnapshotStore.clearPendingCompletion(appContext, entry.id, entry.kind, todayKey)
+                    continue
+                }
+                if (!synchronized(inFlightWidgetSyncKeys) { inFlightWidgetSyncKeys.add(key) }) continue
+                viewModelScope.launch {
+                    try {
+                        if (delayBeforeWriteMs > 0L) delay(delayBeforeWriteMs)
+                        val stillPending = WidgetSnapshotStore.loadPendingCompletions(appContext, todayKey)
+                            .any { it.id == entry.id && it.kind == entry.kind }
+                        val latestData = currentData() ?: data
+                        val latestTask = latestData.tasks.firstOrNull { it.id == entry.id }
+                        if (stillPending && latestTask != null && !latestTask.completed) {
+                            toggleTaskCompleted(latestTask, true)
+                        }
+                        WidgetSnapshotStore.clearPendingCompletion(appContext, entry.id, entry.kind, todayKey)
+                    } finally {
+                        synchronized(inFlightWidgetSyncKeys) { inFlightWidgetSyncKeys.remove(key) }
+                    }
+                }
+            } else if (entry.kind == "HABIT") {
+                val habit = data.habits.firstOrNull { it.id == entry.id }
+                val todayCi = data.todayCheckInMap[entry.id]
+                val alreadyDone = todayCi?.status == CheckInStatus.COMPLETED.name
+                if (habit == null || alreadyDone) {
+                    WidgetSnapshotStore.clearPendingCompletion(appContext, entry.id, entry.kind, todayKey)
+                    continue
+                }
+                if (!synchronized(inFlightWidgetSyncKeys) { inFlightWidgetSyncKeys.add(key) }) continue
+                viewModelScope.launch {
+                    try {
+                        if (delayBeforeWriteMs > 0L) delay(delayBeforeWriteMs)
+                        val stillPending = WidgetSnapshotStore.loadPendingCompletions(appContext, todayKey)
+                            .any { it.id == entry.id && it.kind == entry.kind }
+                        val latestData = currentData() ?: data
+                        val latestHabit = latestData.habits.firstOrNull { it.id == entry.id }
+                        val latestDone = latestData.todayCheckInMap[entry.id]?.status == CheckInStatus.COMPLETED.name
+                        if (stillPending && latestHabit != null && !latestDone) {
+                            val curLogged = latestData.todayCheckInMap[entry.id]?.loggedValue ?: 0L
+                            val targetVal = if (latestHabit.reduceGoal) curLogged else latestHabit.targetValue
+                            logHabitCheckIn(latestHabit, loggedValue = targetVal, confirmAtMostDone = true)
+                        }
+                        WidgetSnapshotStore.clearPendingCompletion(appContext, entry.id, entry.kind, todayKey)
+                    } finally {
+                        synchronized(inFlightWidgetSyncKeys) { inFlightWidgetSyncKeys.remove(key) }
+                    }
+                }
+            }
+        }
     }
 
     fun refreshTodayDateKey() {
         val current = Engine2TrackingRepository.todayDateKey()
         if (_todayDateKey.value != current) {
             _todayDateKey.value = current
+        }
+    }
+
+    fun syncWidgetSnapshotNow() {
+        refreshTodayDateKey()
+        val data = currentData()
+        if (data != null) {
+            reconcilePendingWidgetCompletions(data, delayBeforeWriteMs = 400L)
+            viewModelScope.launch(Dispatchers.Default) {
+                WidgetSnapshotStore.saveFromDashboard(appContext, data)
+            }
+        } else {
+            HabitQuestWidgetProvider.notifyWidgets(appContext)
         }
     }
 
@@ -625,7 +717,7 @@ class HabitQuestViewModel(
                     currentProfile = updatedProfile,
                     sourceType = XpSourceType.CHECKIN,
                     sourceId = outcome.checkInId,
-                    description = "Habit: ${habit.title} ($loggedValue ${habit.unit})",
+                    description = "Habit: ${habit.title}",
                     requestedXp = xpAmount,
                     requestedCoins = coinAmount,
                     todayEarnedXp = runningTodayXp
@@ -980,11 +1072,7 @@ class HabitQuestViewModel(
                         itemId = habitId,
                         kind = ReminderKind.HABIT,
                         title = title.trim(),
-                        subtitle = if (habitType == HabitType.MEASURABLE) {
-                            "Goal: $targetValue $unit"
-                        } else {
-                            promptQuestion.ifBlank { "Time to check in" }
-                        },
+                        subtitle = promptQuestion.ifBlank { category.ifBlank { "Scheduled habit" } },
                         hour = reminderHour.coerceIn(0, 23),
                         minute = reminderMinute.coerceIn(0, 59),
                         enabled = true,
@@ -1005,7 +1093,6 @@ class HabitQuestViewModel(
     fun addHabitFromAiSuggestion(suggestion: AiHabitSuggestion) {
         val startMin = (suggestion.suggestedStartHour.coerceIn(5, 22) * 60).toLong()
         val endMin = (startMin + suggestion.durationMinutes.coerceIn(15, 120)).coerceAtMost(1440L)
-        val type = if (suggestion.targetValue > 1L) HabitType.MEASURABLE else HabitType.YES_NO
         createHabit(
             title = suggestion.title,
             description = suggestion.rationale,
@@ -1013,9 +1100,9 @@ class HabitQuestViewModel(
             scheduleType = ScheduleType.DAILY,
             scheduledDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
             weeklyTargetCount = 7L,
-            targetValue = suggestion.targetValue.coerceAtLeast(1L),
-            minCompletionValue = suggestion.targetValue.coerceAtLeast(1L),
-            unit = suggestion.unit,
+            targetValue = 1L,
+            minCompletionValue = 1L,
+            unit = "check-in",
             reduceGoal = false,
             difficulty = HabitDifficulty.MEDIUM,
             priority = PriorityLevel.MEDIUM,
@@ -1025,7 +1112,7 @@ class HabitQuestViewModel(
             reminderEnabled = true,
             reminderHour = (startMin / 60).toInt(),
             reminderMinute = (startMin % 60).toInt(),
-            habitType = type,
+            habitType = HabitType.YES_NO,
             anytimeToday = false,
             colorHex = "#22C55E",
             promptQuestion = suggestion.rationale
@@ -1114,11 +1201,7 @@ class HabitQuestViewModel(
                     itemId = habitId,
                     kind = ReminderKind.HABIT,
                     title = title.trim(),
-                    subtitle = if (habitType == HabitType.MEASURABLE) {
-                        "Goal: $targetValue $unit"
-                    } else {
-                        promptQuestion.ifBlank { "Time to check in" }
-                    },
+                    subtitle = promptQuestion.ifBlank { category.ifBlank { "Scheduled habit" } },
                     hour = reminderHour.coerceIn(0, 23),
                     minute = reminderMinute.coerceIn(0, 59),
                     enabled = reminderEnabled,
@@ -1745,6 +1828,7 @@ class HabitQuestViewModel(
                     return@withContext
                 }
 
+                runCatching { FocusTimerController.stopAndClear(appContext) }
                 runCatching { prefsManager.clearAllPreferences() }
                 runCatching { WidgetSnapshotStore.clearOnSignOut(appContext) }
                 runCatching { auth.currentUser?.delete()?.await() }
@@ -1758,329 +1842,69 @@ class HabitQuestViewModel(
     // --- FOCUS TIMER, CONTINUOUS MUSIC & COMPLETION CHIMES ---
 
     fun selectFocusPresetSeconds(seconds: Int) {
-        val clamped = seconds.coerceIn(5, 12 * 3600)
-        focusTickerJob?.cancel()
-        ambientPlayer.stopAll()
-        ReminderEngine.cancelFocusTimerAlarm(appContext)
-        _focusTimerState.value = _focusTimerState.value.copy(
-            totalSeconds = clamped,
-            remainingSeconds = clamped,
-            isRunning = false,
-            isCompleted = false,
-            isAlarmRinging = false,
-            isPreviewingMusic = false
-        )
+        FocusTimerController.selectPreset(appContext, seconds) { _snackbarMessage.value = it }
     }
 
     fun addFocusMinutes(minutes: Int) {
-        val delta = minutes * 60
-        if (delta <= 0) return
-        val current = _focusTimerState.value
-        val nextTotal = (current.totalSeconds + delta).coerceAtMost(12 * 3600)
-        val nextRemaining = (current.remainingSeconds + delta).coerceAtMost(12 * 3600)
-        _focusTimerState.value = current.copy(
-            totalSeconds = nextTotal,
-            remainingSeconds = nextRemaining,
-            isCompleted = false,
-            isAlarmRinging = false
-        )
-        if (current.isRunning) {
-            focusEndElapsedMillis = SystemClock.elapsedRealtime() + nextRemaining * 1000L
-            val sessionName = resolveSessionLabel(current)
-            ReminderEngine.scheduleFocusTimerAlarm(
-                context = appContext,
-                triggerAtMillis = System.currentTimeMillis() + nextRemaining * 1000L,
-                title = "Time's Up · $sessionName",
-                body = "Timer finished."
-            )
-        }
+        FocusTimerController.addMinutes(appContext, minutes)
     }
 
     fun applyCustomFocusDuration(hours: Int, minutes: Int, seconds: Int) {
-        val rawTotal = hours.coerceIn(0, 12) * 3600 +
-            minutes.coerceIn(0, 59) * 60 +
-            seconds.coerceIn(0, 59)
-        val total = rawTotal.coerceIn(5, 12 * 3600)
-        if (rawTotal < 5) {
-            _snackbarMessage.value = "Minimum duration is 5s."
+        FocusTimerController.applyCustomDuration(appContext, hours, minutes, seconds) {
+            _snackbarMessage.value = it
         }
-        focusTickerJob?.cancel()
-        ambientPlayer.stopAll()
-        ReminderEngine.cancelFocusTimerAlarm(appContext)
-        _focusTimerState.value = _focusTimerState.value.copy(
-            totalSeconds = total,
-            remainingSeconds = total,
-            isRunning = false,
-            isCompleted = false,
-            isAlarmRinging = false,
-            isPreviewingMusic = false
-        )
     }
 
     fun setCustomFocusLabel(label: String) {
-        _focusTimerState.value = _focusTimerState.value.copy(
-            customLabel = label.take(50)
-        )
+        FocusTimerController.setCustomLabel(label)
     }
 
     fun setLinkedFocusItem(title: String?) {
-        _focusTimerState.value = _focusTimerState.value.copy(linkedItemTitle = title)
+        FocusTimerController.setLinkedItem(title)
     }
 
     fun selectFocusTrack(track: FocusTrack) {
-        val current = _focusTimerState.value
-        _focusTimerState.value = current.copy(
-            focusTrack = track,
-            isAlarmRinging = false
-        )
-        if (current.isRunning) {
-            if (track == FocusTrack.OFF) {
-                ambientPlayer.stopFocusTrack()
-            } else {
-                ambientPlayer.startFocusTrack(
-                    scope = viewModelScope,
-                    track = track,
-                    volume = current.focusVolume
-                )
-            }
-        } else if (current.isPreviewingMusic) {
-            if (track == FocusTrack.OFF) {
-                ambientPlayer.stopFocusTrack()
-                _focusTimerState.value = _focusTimerState.value.copy(isPreviewingMusic = false)
-            } else {
-                ambientPlayer.startFocusTrack(
-                    scope = viewModelScope,
-                    track = track,
-                    volume = current.focusVolume,
-                    maxDurationMs = 6000L,
-                    onFinished = {
-                        _focusTimerState.value = _focusTimerState.value.copy(isPreviewingMusic = false)
-                    }
-                )
-            }
-        }
+        FocusTimerController.selectTrack(appContext, track)
     }
 
     fun setFocusMusicVolume(volume: Float) {
-        val clamped = volume.coerceIn(0f, 1f)
-        ambientPlayer.setFocusVolume(clamped)
-        _focusTimerState.value = _focusTimerState.value.copy(focusVolume = clamped)
+        FocusTimerController.setVolume(volume)
     }
 
     fun togglePreviewFocusTrack() {
-        val current = _focusTimerState.value
-        if (current.isRunning) return
-        if (current.focusTrack == FocusTrack.OFF) {
-            _snackbarMessage.value = "Select a track first."
-            return
-        }
-        if (current.isPreviewingMusic) {
-            ambientPlayer.stopFocusTrack()
-            _focusTimerState.value = current.copy(isPreviewingMusic = false)
-        } else {
-            _focusTimerState.value = current.copy(isPreviewingMusic = true, isAlarmRinging = false)
-            ambientPlayer.startFocusTrack(
-                scope = viewModelScope,
-                track = current.focusTrack,
-                volume = current.focusVolume,
-                maxDurationMs = 6000L,
-                onFinished = {
-                    _focusTimerState.value = _focusTimerState.value.copy(isPreviewingMusic = false)
-                }
-            )
-        }
+        FocusTimerController.togglePreviewTrack { _snackbarMessage.value = it }
     }
 
     fun selectCompletionChime(chime: CompletionChime) {
-        ambientPlayer.stopCompletionReminder()
-        _focusTimerState.value = _focusTimerState.value.copy(
-            completionChime = chime,
-            isAlarmRinging = false
-        )
+        FocusTimerController.selectCompletionChime(chime)
     }
 
     fun previewCompletionChime() {
-        val current = _focusTimerState.value
-        if (current.completionChime == CompletionChime.SILENT) {
-            _snackbarMessage.value = "End sound is Silent."
-            return
-        }
-        _focusTimerState.value = current.copy(isAlarmRinging = true, isPreviewingMusic = false)
-        ambientPlayer.playCompletionReminder(
-            context = appContext,
-            scope = viewModelScope,
-            chime = current.completionChime,
-            onFinished = {
-                val latest = _focusTimerState.value
-                _focusTimerState.value = latest.copy(isAlarmRinging = false)
-                if (latest.isRunning && latest.focusTrack != FocusTrack.OFF) {
-                    ambientPlayer.startFocusTrack(
-                        scope = viewModelScope,
-                        track = latest.focusTrack,
-                        volume = latest.focusVolume
-                    )
-                }
-            }
-        )
+        FocusTimerController.previewCompletionChime(appContext) { _snackbarMessage.value = it }
     }
 
     fun stopCompletionAlarm() {
-        ambientPlayer.stopCompletionReminder()
-        _focusTimerState.value = _focusTimerState.value.copy(isAlarmRinging = false)
+        FocusTimerController.stopCompletionAlarm()
     }
 
     fun syncFocusTimerClockOnResume() {
-        val current = _focusTimerState.value
-        if (!current.isRunning || focusEndElapsedMillis <= 0L) return
-        val remaining = ((focusEndElapsedMillis - SystemClock.elapsedRealtime() + 999L) / 1000L)
-            .toInt()
-            .coerceAtLeast(0)
-        if (remaining <= 0) {
-            completeFocusTimerSession()
-        } else {
-            _focusTimerState.value = current.copy(remainingSeconds = remaining)
-        }
+        FocusTimerController.syncClockOnResume(appContext) { _snackbarMessage.value = it }
     }
 
     fun toggleFocusRunning() {
-        val current = _focusTimerState.value
-        ambientPlayer.stopCompletionReminder()
-
-        if (current.isRunning) {
-            focusTickerJob?.cancel()
-            ambientPlayer.stopFocusTrack()
-            ReminderEngine.cancelFocusTimerAlarm(appContext)
-            _focusTimerState.value = current.copy(
-                isRunning = false,
-                isAlarmRinging = false,
-                isPreviewingMusic = false
-            )
-            return
-        }
-
-        val startRemaining = if (current.isCompleted || current.remainingSeconds <= 0) {
-            current.totalSeconds
-        } else {
-            current.remainingSeconds
-        }
-
-        focusEndElapsedMillis = SystemClock.elapsedRealtime() + startRemaining * 1000L
-        val sessionName = resolveSessionLabel(current)
-        ReminderEngine.scheduleFocusTimerAlarm(
-            context = appContext,
-            triggerAtMillis = System.currentTimeMillis() + startRemaining * 1000L,
-            title = "Time's Up · $sessionName",
-            body = "Timer finished."
-        )
-
-        _focusTimerState.value = current.copy(
-            remainingSeconds = startRemaining,
-            isRunning = true,
-            isCompleted = false,
-            isAlarmRinging = false,
-            isPreviewingMusic = false
-        )
-
-        if (current.focusTrack != FocusTrack.OFF) {
-            ambientPlayer.startFocusTrack(
-                scope = viewModelScope,
-                track = current.focusTrack,
-                volume = current.focusVolume
-            )
-        } else {
-            ambientPlayer.stopFocusTrack()
-        }
-
-        focusTickerJob?.cancel()
-        focusTickerJob = viewModelScope.launch {
-            while (_focusTimerState.value.isRunning) {
-                delay(250L)
-                val latest = _focusTimerState.value
-                if (!latest.isRunning) break
-                val next = ((focusEndElapsedMillis - SystemClock.elapsedRealtime() + 999L) / 1000L)
-                    .toInt()
-                    .coerceAtLeast(0)
-                if (next == 0) {
-                    completeFocusTimerSession()
-                    break
-                } else if (next != latest.remainingSeconds) {
-                    _focusTimerState.value = latest.copy(remainingSeconds = next)
-                }
-            }
-        }
-    }
-
-    private fun completeFocusTimerSession() {
-        focusTickerJob?.cancel()
-        ambientPlayer.stopFocusTrack()
-        ReminderEngine.cancelFocusTimerAlarm(appContext)
-        val latest = _focusTimerState.value
-        val sessionName = resolveSessionLabel(latest)
-        val modeTitle = "Time's Up · $sessionName"
-        val isAudible = latest.completionChime != CompletionChime.SILENT
-
-        _focusTimerState.value = latest.copy(
-            remainingSeconds = 0,
-            isRunning = false,
-            isCompleted = true,
-            isAlarmRinging = isAudible,
-            isPreviewingMusic = false,
-            completedSessionsToday = latest.completedSessionsToday + 1
-        )
-        if (isAudible) {
-            ambientPlayer.playCompletionReminder(
-                context = appContext,
-                scope = viewModelScope,
-                chime = latest.completionChime,
-                onFinished = {
-                    _focusTimerState.value = _focusTimerState.value.copy(isAlarmRinging = false)
-                }
-            )
-        }
-        ReminderEngine.postNotification(
-            context = appContext,
-            notificationId = 9200,
-            channelId = ReminderEngine.CHANNEL_FOCUS,
-            title = modeTitle,
-            body = "Timer finished.",
-            launchTarget = HabitQuestWidgetProvider.TARGET_FOCUS,
-            silent = !isAudible
-        )
-        _snackbarMessage.value = "$modeTitle!"
-    }
-
-    private fun resolveSessionLabel(state: FocusTimerUiState): String {
-        val custom = state.customLabel.trim()
-        if (custom.isNotBlank()) return custom
-        val linked = state.linkedItemTitle?.trim().orEmpty()
-        if (linked.isNotBlank()) return linked
-        return "Focus Session"
+        FocusTimerController.toggleRunning(appContext) { _snackbarMessage.value = it }
     }
 
     fun resetFocusTimer() {
-        focusTickerJob?.cancel()
-        ambientPlayer.stopAll()
-        ReminderEngine.cancelFocusTimerAlarm(appContext)
-        val current = _focusTimerState.value
-        _focusTimerState.value = current.copy(
-            remainingSeconds = current.totalSeconds,
-            isRunning = false,
-            isCompleted = false,
-            isAlarmRinging = false,
-            isPreviewingMusic = false
-        )
+        FocusTimerController.reset(appContext)
     }
 
     fun stopFocusTimerAndAudio() {
-        focusTickerJob?.cancel()
-        ambientPlayer.stopAll()
-        ReminderEngine.cancelFocusTimerAlarm(appContext)
-        _focusTimerState.value = FocusTimerUiState()
+        FocusTimerController.stopAndClear(appContext)
     }
 
     override fun onCleared() {
-        focusTickerJob?.cancel()
-        ambientPlayer.stopAll()
+        aiCoachJob?.cancel()
         super.onCleared()
     }
 

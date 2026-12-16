@@ -4,5 +4,6 @@
     <string name="widget_description">Shows today\'s habits, tasks, and remaining time.</string>
     <string name="widget_focus_cd">Open Focus Timer</string>
     <string name="widget_refresh_cd">Refresh Today widget</string>
+    <string name="widget_mark_done_cd">Mark done</string>
 </resources>
 

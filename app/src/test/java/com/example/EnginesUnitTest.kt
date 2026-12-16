@@ -2,6 +2,7 @@ package com.example
 
 import com.example.core.AmbientSoundPlayer
 import com.example.core.CompletionChime
+import com.example.core.FocusTimerController
 import com.example.core.FocusTrack
 import com.example.core.ReminderEngine
 import com.example.core.ReminderKind
@@ -16,10 +17,14 @@ import com.example.domain.model.TaskItem
 import com.example.engines.Engine1IdentityRepository
 import com.example.engines.Engine2TrackingRepository
 import com.example.ui.screens.formatCountdownSeconds
+import com.example.widget.WidgetBadgeTone
+import com.example.widget.WidgetItemSummary
+import com.example.widget.WidgetListEntry
 import com.example.widget.WidgetSnapshot
 import com.example.widget.WidgetSnapshotStore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
@@ -447,6 +452,23 @@ class EnginesUnitTest {
             endMinuteOfDay = 11 * 60L,
             anytimeToday = false
         )
+        val anytimeMeasurableHabit = HabitItem(
+            id = "h_anytime",
+            title = "Exercise",
+            habitType = HabitType.MEASURABLE.name,
+            targetValue = 30L,
+            unit = "minutes",
+            scheduleType = ScheduleType.DAILY.name,
+            anytimeToday = true
+        )
+        val expiredHabit = HabitItem(
+            id = "h_expired",
+            title = "Early Run",
+            scheduleType = ScheduleType.DAILY.name,
+            startMinuteOfDay = 7 * 60L,
+            endMinuteOfDay = 8 * 60L,
+            anytimeToday = false
+        )
         val confirmTask = TaskItem(
             id = "t_confirm",
             title = "Review Notes",
@@ -463,7 +485,7 @@ class EnginesUnitTest {
             accessibilityPrefs = com.example.core.AccessibilityPrefs(),
             reminderSchedules = emptyList(),
             tasks = listOf(confirmTask),
-            habits = listOf(liveHabit, backToBackHabit),
+            habits = listOf(liveHabit, backToBackHabit, anytimeMeasurableHabit, expiredHabit),
             checkIns = emptyList(),
             challenges = emptyList(),
             challengeMemberships = emptyList(),
@@ -486,12 +508,76 @@ class EnginesUnitTest {
 
         assertEquals("LIVE", byId["h_live"]?.statusTag)
         assertEquals("Time left 30m", byId["h_live"]?.metaLabel)
+        assertEquals(50, byId["h_live"]?.progressPercent)
+        assertTrue((byId["h_live"]?.windowLabel ?: "").isNotBlank())
+        assertEquals("LIVE · STUDY", WidgetSnapshotStore.displayStatusBadge(byId["h_live"]!!))
 
         assertEquals("CONFIRM", byId["t_confirm"]?.statusTag)
         assertEquals("Confirm 5m left", byId["t_confirm"]?.metaLabel)
+        assertEquals("CONFIRM TASK", WidgetSnapshotStore.displayStatusBadge(byId["t_confirm"]!!))
 
         assertEquals("NEXT", byId["h_next"]?.statusTag)
         assertEquals("Starts in 30m", byId["h_next"]?.metaLabel)
+
+        assertEquals("OPEN", byId["h_anytime"]?.statusTag)
+        assertEquals("Anytime", byId["h_anytime"]?.metaLabel)
+
+        // Sectioned entries include both Habits and Tasks headers followed by Today-styled cards
+        val sections = WidgetSnapshotStore.sectionedEntries(snapshot, showTasks = true)
+        assertTrue(sections.any { it is WidgetListEntry.SectionHeader && it.title == "Habits" })
+        assertTrue(sections.any { it is WidgetListEntry.SectionHeader && it.title == "Tasks" })
+
+        // Direct quick-complete is enabled for OPEN, CONFIRM, and TASK items, but not LIVE/NEXT habits
+        assertFalse(WidgetSnapshotStore.canQuickComplete(byId["h_live"]!!))
+        assertTrue(WidgetSnapshotStore.canQuickComplete(byId["t_confirm"]!!))
+        assertFalse(WidgetSnapshotStore.canQuickComplete(byId["h_next"]!!))
+        assertTrue(WidgetSnapshotStore.canQuickComplete(byId["h_anytime"]!!))
+        assertTrue(
+            WidgetSnapshotStore.canQuickComplete(
+                WidgetItemSummary(
+                    id = "t_open",
+                    title = "Email prof",
+                    kind = "TASK",
+                    statusTag = "OPEN",
+                    badgeTone = WidgetBadgeTone.MUTED,
+                    metaLabel = "Anytime",
+                    startMinute = -1,
+                    endMinute = -1,
+                    anytime = true,
+                    sortBucket = 3
+                )
+            )
+        )
+
+        // Pending widget completions stay hidden and count toward done counts during Firestore sync
+        val pendingSynced = WidgetSnapshotStore.buildSnapshot(
+            dashboard,
+            nowMillis = nowMs,
+            pendingCompletionKeys = setOf(
+                WidgetSnapshotStore.pendingKey("h_anytime", "HABIT"),
+                WidgetSnapshotStore.pendingKey("t_confirm", "TASK")
+            )
+        )
+        val pendingById = pendingSynced.items.associateBy { it.id }
+        assertNull(pendingById["h_anytime"])
+        assertNull(pendingById["t_confirm"])
+        assertEquals(1, pendingSynced.habitsDone)
+        assertEquals(1, pendingSynced.tasksDone)
+        assertEquals(40, pendingSynced.completionPercent)
+
+        // Expired windows should be omitted just like Today's dashboard (never "DUE" / "Ended")
+        assertNull(byId["h_expired"])
+
+        // Next transition is t_confirm's 10-minute confirmation deadline at 9:35 AM
+        val expectedConfirmDeadline = nowMs + 5L * 60_000L
+        assertEquals(expectedConfirmDeadline, WidgetSnapshotStore.nextTransitionMillis(snapshot, nowMs))
+    }
+
+    @Test
+    fun `focus timer controller formats seconds, minutes, and hours consistently`() {
+        assertEquals("00:05", FocusTimerController.formatDuration(5))
+        assertEquals("25:00", FocusTimerController.formatDuration(25 * 60))
+        assertEquals("1:05:00", FocusTimerController.formatDuration(3900))
     }
 
     @Test

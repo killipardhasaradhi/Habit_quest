@@ -14,9 +14,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -34,6 +37,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -45,6 +49,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import com.example.ui.icons.filled.Analytics
 import androidx.compose.material.icons.filled.CheckCircle
+import com.example.ui.icons.filled.CloudOff
 import com.example.ui.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Notifications
 import com.example.ui.icons.filled.NotificationsActive
@@ -139,6 +144,8 @@ import com.example.ui.screens.formatCountdownSeconds
 import com.example.ui.theme.BrandGreen
 import com.example.ui.theme.BrandGreenSoft
 import com.example.ui.theme.ControlShape
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.GoldSoft
 import com.example.ui.theme.HabitQuestTheme
 import com.example.widget.HabitQuestWidgetProvider
 import com.example.widget.WidgetSnapshotStore
@@ -363,13 +370,19 @@ private fun AuthenticatedWorkspace(
         }
     }
 
-    // Refresh permission state when returning from OS App Settings
+    // Refresh permission state and keep widget synced across foreground/background transitions
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasNotificationPermission = ReminderEngine.hasNotificationPermission(context)
-                viewModel.refreshTodayDateKey()
-                viewModel.syncFocusTimerClockOnResume()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    hasNotificationPermission = ReminderEngine.hasNotificationPermission(context)
+                    viewModel.syncFocusTimerClockOnResume()
+                    viewModel.syncWidgetSnapshotNow()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    viewModel.syncWidgetSnapshotNow()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -386,6 +399,7 @@ private fun AuthenticatedWorkspace(
     val exportedJson by viewModel.exportedJson.collectAsStateWithLifecycle()
     val isUploadingPhoto by viewModel.isUploadingPhoto.collectAsStateWithLifecycle()
     val focusTimerState by viewModel.focusTimerState.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val isDeletingAccount by viewModel.isDeletingAccount.collectAsStateWithLifecycle()
 
     var currentDest by remember { mutableStateOf(HabitDestination.TODAY) }
@@ -644,7 +658,44 @@ private fun AuthenticatedWorkspace(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.TopCenter
                     ) {
-                        Box(modifier = Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+                        Column(modifier = Modifier.widthIn(max = 840.dp).fillMaxSize()) {
+                            AnimatedVisibility(
+                                visible = !isOnline,
+                                enter = expandVertically() + fadeIn(tween(180)),
+                                exit = shrinkVertically() + fadeOut(tween(150))
+                            ) {
+                                Surface(
+                                    color = GoldSoft,
+                                    contentColor = GoldAccent,
+                                    border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.45f)),
+                                    shape = ControlShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                                        .testTag("offline_status_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CloudOff,
+                                            contentDescription = "Offline",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Offline · Changes saved locally and sync automatically",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                            Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                             when (val state = uiState) {
                                 is UiState.Loading -> {
                                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -743,6 +794,7 @@ private fun AuthenticatedWorkspace(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }

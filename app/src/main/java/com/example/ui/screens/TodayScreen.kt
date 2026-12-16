@@ -57,7 +57,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -71,7 +70,6 @@ import com.example.core.ReminderSchedule
 import com.example.domain.model.CheckInStatus
 import com.example.domain.model.HabitCheckIn
 import com.example.domain.model.HabitItem
-import com.example.domain.model.HabitType
 import com.example.domain.model.PlatformCatalogs
 import com.example.domain.model.PriorityLevel
 import com.example.domain.model.TaskItem
@@ -187,8 +185,6 @@ fun TodayScreen(
             }
         }
     }
-
-    var loggingHabit by remember { mutableStateOf<HabitItem?>(null) }
 
     val inProgressHabits = remember(unresolvedWindows) {
         unresolvedWindows
@@ -347,21 +343,10 @@ fun TodayScreen(
                     key = { idx -> "habit_window_${inProgressHabits[idx].habit.id}" }
                 ) { idx ->
                     val w = inProgressHabits[idx]
-                    val todayCi = selectedCheckInMap[w.habit.id]
                     ActiveHabitSpotlightCard(
                         window = w,
                         nowMillis = nowMillis,
-                        todayCheckIn = todayCi,
-                        reminder = data.reminderByItemId[w.habit.id],
-                        onOpenLogDialog = { loggingHabit = w.habit },
-                        onConfirmAtMostDone = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.logHabitCheckIn(
-                                w.habit,
-                                todayCi?.loggedValue ?: 0L,
-                                confirmAtMostDone = true
-                            )
-                        }
+                        reminder = data.reminderByItemId[w.habit.id]
                     )
                 }
             }
@@ -399,21 +384,10 @@ fun TodayScreen(
                     key = { idx -> "habit_window_${upcomingHabits[idx].habit.id}" }
                 ) { idx ->
                     val w = upcomingHabits[idx]
-                    val todayCi = selectedCheckInMap[w.habit.id]
                     ActiveHabitSpotlightCard(
                         window = w,
                         nowMillis = nowMillis,
-                        todayCheckIn = todayCi,
-                        reminder = data.reminderByItemId[w.habit.id],
-                        onOpenLogDialog = { loggingHabit = w.habit },
-                        onConfirmAtMostDone = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.logHabitCheckIn(
-                                w.habit,
-                                todayCi?.loggedValue ?: 0L,
-                                confirmAtMostDone = true
-                            )
-                        }
+                        reminder = data.reminderByItemId[w.habit.id]
                     )
                 }
             }
@@ -427,19 +401,10 @@ fun TodayScreen(
                     val todayCi = selectedCheckInMap[habit.id]
                     TodayAnytimeHabitCard(
                         habit = habit,
-                        todayCheckIn = todayCi,
-                        onQuickCompleteYesNo = {
+                        onQuickComplete = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.logHabitCheckIn(habit, habit.targetValue, confirmAtMostDone = true)
-                        },
-                        onOpenLogDialog = { loggingHabit = habit },
-                        onConfirmAtMostDone = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.logHabitCheckIn(
-                                habit,
-                                todayCi?.loggedValue ?: 0L,
-                                confirmAtMostDone = true
-                            )
+                            val targetVal = if (habit.reduceGoal) (todayCi?.loggedValue ?: 0L) else habit.targetValue
+                            viewModel.logHabitCheckIn(habit, targetVal, confirmAtMostDone = true)
                         }
                     )
                 }
@@ -630,19 +595,6 @@ fun TodayScreen(
             }
         }
     }
-
-    val activeLogHabit = loggingHabit
-    if (activeLogHabit != null) {
-        HabitLogValueDialog(
-            habit = activeLogHabit,
-            currentValue = selectedCheckInMap[activeLogHabit.id]?.loggedValue ?: 0L,
-            onDismiss = { loggingHabit = null },
-            onConfirmValue = { newVal ->
-                viewModel.logHabitCheckIn(activeLogHabit, newVal)
-                loggingHabit = null
-            }
-        )
-    }
 }
 
 @Composable
@@ -728,17 +680,9 @@ private fun TodaySummaryLinkCard(
 private fun ActiveHabitSpotlightCard(
     window: ScheduledHabitWindow,
     nowMillis: Long,
-    todayCheckIn: HabitCheckIn?,
-    reminder: ReminderSchedule?,
-    onOpenLogDialog: () -> Unit,
-    onConfirmAtMostDone: () -> Unit
+    reminder: ReminderSchedule?
 ) {
     val habit = window.habit
-    val habitAccent = remember(habit.colorHex) { parseSafeColor(habit.colorHex) }
-    val habitType = remember(habit.habitType, habit.targetValue) {
-        Engine2TrackingRepository.effectiveHabitType(habit)
-    }
-    val currentLogged = todayCheckIn?.loggedValue ?: 0L
     val isLive = window.phase == HabitWindowPhase.IN_PROGRESS
     val totalDuration = (window.endMillis - window.startMillis).coerceAtLeast(1L)
     val elapsedMillis = (nowMillis - window.startMillis).coerceIn(0L, totalDuration)
@@ -830,7 +774,7 @@ private fun ActiveHabitSpotlightCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${Engine2TrackingRepository.formatWindowLabel(habit)} · ${habit.targetValue} ${habit.unit}",
+                    text = Engine2TrackingRepository.formatWindowLabel(habit),
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -901,65 +845,6 @@ private fun ActiveHabitSpotlightCard(
                     }
                 }
             }
-
-            if (habitType == HabitType.MEASURABLE) {
-                val targetVal = habit.targetValue.coerceAtLeast(1L)
-                val loggedRatio = (currentLogged.toFloat() / targetVal.toFloat()).coerceIn(0f, 1f)
-                val maxTag = if (habit.reduceGoal) " max" else ""
-                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "$currentLogged / ${habit.targetValue}$maxTag ${habit.unit}",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = habitAccent
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(
-                                onClick = onOpenLogDialog,
-                                shape = ControlShape,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 36.dp)
-                                    .testTag("spotlight_log_value_habit_${habit.id}")
-                            ) {
-                                Text("Log", fontWeight = FontWeight.SemiBold)
-                            }
-                            if (habit.reduceGoal && currentLogged <= habit.targetValue) {
-                                Button(
-                                    onClick = onConfirmAtMostDone,
-                                    shape = ControlShape,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = habitAccent,
-                                        contentColor = Color.White
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 36.dp)
-                                        .testTag("spotlight_confirm_atmost_${habit.id}")
-                                ) {
-                                    Text("Done", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-                    LinearProgressIndicator(
-                        progress = { loggedRatio },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = habitAccent,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        strokeCap = StrokeCap.Round
-                    )
-                }
-            }
         }
     }
 }
@@ -967,18 +852,9 @@ private fun ActiveHabitSpotlightCard(
 @Composable
 private fun TodayAnytimeHabitCard(
     habit: HabitItem,
-    todayCheckIn: HabitCheckIn?,
-    onQuickCompleteYesNo: () -> Unit,
-    onOpenLogDialog: () -> Unit,
-    onConfirmAtMostDone: () -> Unit
+    onQuickComplete: () -> Unit
 ) {
     val habitAccent = remember(habit.colorHex) { parseSafeColor(habit.colorHex) }
-    val habitType = remember(habit.habitType, habit.targetValue) {
-        Engine2TrackingRepository.effectiveHabitType(habit)
-    }
-    val currentLogged = todayCheckIn?.loggedValue ?: 0L
-    val targetVal = habit.targetValue.coerceAtLeast(1L)
-    val progressRatio = (currentLogged.toFloat() / targetVal.toFloat()).coerceIn(0f, 1f)
 
     Surface(
         shape = CardShape,
@@ -1070,88 +946,24 @@ private fun TodayAnytimeHabitCard(
                         )
                     }
 
-                    if (habitType == HabitType.YES_NO) {
-                        Spacer(Modifier.width(10.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.5.dp, habitAccent),
-                            modifier = Modifier
-                                .size(42.dp)
-                                .bounceClick(pressedScale = 0.93f, onClick = onQuickCompleteYesNo)
-                                .testTag("today_check_habit_${habit.id}")
-                        ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = "Mark ${habit.title} done",
-                                    tint = habitAccent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (habitType == HabitType.MEASURABLE) {
-                    val maxTag = if (habit.reduceGoal) " max" else ""
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "$currentLogged / ${habit.targetValue}$maxTag ${habit.unit}",
-                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                color = habitAccent
+                    Spacer(Modifier.width(10.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.5.dp, habitAccent),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .bounceClick(pressedScale = 0.93f, onClick = onQuickComplete)
+                            .testTag("today_check_habit_${habit.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Mark ${habit.title} done",
+                                tint = habitAccent,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = onOpenLogDialog,
-                                    shape = ControlShape,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 38.dp)
-                                        .testTag("today_log_value_habit_${habit.id}")
-                                ) {
-                                    Text("Log", fontWeight = FontWeight.SemiBold)
-                                }
-                                if (habit.reduceGoal && currentLogged <= habit.targetValue) {
-                                    Button(
-                                        onClick = onConfirmAtMostDone,
-                                        shape = ControlShape,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = habitAccent,
-                                            contentColor = Color.White
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 38.dp)
-                                            .testTag("today_confirm_atmost_${habit.id}")
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Check,
-                                            contentDescription = "Done",
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Done", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
                         }
-                        LinearProgressIndicator(
-                            progress = { progressRatio },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = habitAccent,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            strokeCap = StrokeCap.Round
-                        )
                     }
                 }
             }
@@ -1217,7 +1029,7 @@ private fun ConfirmHabitWindowCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${Engine2TrackingRepository.formatWindowLabel(habit)} · ${habit.targetValue} ${habit.unit}",
+                    text = Engine2TrackingRepository.formatWindowLabel(habit),
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1369,11 +1181,8 @@ private fun DateHistorySummaryCard(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(habit.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            val targetMeta = if (Engine2TrackingRepository.effectiveHabitType(habit) == HabitType.MEASURABLE) {
-                                " · ${habit.targetValue} ${habit.unit}"
-                            } else ""
                             Text(
-                                "${Engine2TrackingRepository.formatWindowLabel(habit)}$targetMeta",
+                                Engine2TrackingRepository.formatWindowLabel(habit),
                                 style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -27,6 +27,7 @@ object ReminderEngine {
     const val CHANNEL_HABITS = "habit_reminders"
     const val CHANNEL_TASKS = "task_reminders"
     const val CHANNEL_FOCUS = "focus_timer_alerts_v2"
+    const val CHANNEL_FOCUS_ONGOING = "focus_timer_ongoing"
 
     private const val FOCUS_ALARM_ITEM_ID = "__focus_timer_completion__"
 
@@ -75,8 +76,18 @@ object ReminderEngine {
                     .build()
             )
         }
+        val focusOngoingChannel = NotificationChannel(
+            CHANNEL_FOCUS_ONGOING,
+            "Active Focus Timer",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Shows the live remaining time while a Focus Timer is active"
+            enableVibration(false)
+            setSound(null, null)
+            setShowBadge(false)
+        }
 
-        nm.createNotificationChannels(listOf(habitChannel, taskChannel, focusChannel))
+        nm.createNotificationChannels(listOf(habitChannel, taskChannel, focusChannel, focusOngoingChannel))
     }
 
     fun hasNotificationPermission(context: Context): Boolean {

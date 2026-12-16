@@ -68,9 +68,11 @@ import com.example.ui.theme.CardShape
 import com.example.ui.theme.ControlShape
 import com.example.ui.theme.GoldAccent
 import com.example.ui.theme.GoldSoft
+import com.example.ui.theme.RedAlert
 import com.example.widget.HabitQuestWidgetProvider
 import com.example.widget.PinWidgetResult
 import com.example.widget.WidgetBadgeTone
+import com.example.widget.WidgetListEntry
 import com.example.widget.WidgetSnapshotStore
 
 @Composable
@@ -114,10 +116,8 @@ fun HomeWidgetSubScreen(
     val snapshot = remember(data, displayPrefs, nowMillis) {
         WidgetSnapshotStore.buildSnapshot(data, nowMillis)
     }
-    val previewItems = remember(snapshot, displayPrefs) {
-        snapshot.items
-            .filter { displayPrefs.showTasks || it.kind == "HABIT" }
-            .take(4)
+    val previewEntries = remember(snapshot, displayPrefs) {
+        WidgetSnapshotStore.sectionedEntries(snapshot, displayPrefs.showTasks)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -182,13 +182,22 @@ fun HomeWidgetSubScreen(
                                 tint = BrandGreen,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Text(
-                                text = "Today",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFFFAFAFA),
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Today",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFAFAFA)
+                                )
+                                if (snapshot.dateLabel.isNotBlank()) {
+                                    Text(
+                                        text = snapshot.dateLabel,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFA1A1AA)
+                                    )
+                                }
+                            }
                             if (displayPrefs.showXpBadge) {
                                 Surface(
                                     color = GoldSoft,
@@ -257,7 +266,7 @@ fun HomeWidgetSubScreen(
                             strokeCap = StrokeCap.Round
                         )
 
-                        if (previewItems.isEmpty()) {
+                        if (previewEntries.isEmpty()) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = Color(0xFF1A1B20),
@@ -276,51 +285,177 @@ fun HomeWidgetSubScreen(
                                 )
                             }
                         } else {
-                            previewItems.forEach { item ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xFF1A1B20),
-                                    border = BorderStroke(1.dp, Color(0xFF27272A)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        val (bg, fg) = when (item.badgeTone) {
+                            previewEntries.forEach { entry ->
+                                when (entry) {
+                                    is WidgetListEntry.SectionHeader -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = entry.title,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFFAFAFA)
+                                            )
+                                            Text(
+                                                text = entry.countLabel,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFA1A1AA)
+                                            )
+                                        }
+                                    }
+                                    is WidgetListEntry.ItemCard -> {
+                                        val item = entry.item
+                                        val (cardBg, cardBorder) = when (item.badgeTone) {
+                                            WidgetBadgeTone.GREEN -> Color(0xFF131B16) to BrandGreen
+                                            WidgetBadgeTone.GOLD -> Color(0xFF1C1810) to GoldAccent
+                                            WidgetBadgeTone.MUTED -> Color(0xFF1A1B20) to Color(0xFF27272A)
+                                        }
+                                        val (badgeBg, badgeFg) = when (item.badgeTone) {
                                             WidgetBadgeTone.GREEN -> Color(0xFF132A1B) to BrandGreen
                                             WidgetBadgeTone.GOLD -> Color(0xFF28210B) to GoldAccent
                                             WidgetBadgeTone.MUTED -> Color(0xFF232329) to Color(0xFFD4D4D8)
                                         }
                                         Surface(
-                                            color = bg,
-                                            shape = RoundedCornerShape(6.dp),
-                                            border = BorderStroke(1.dp, fg.copy(alpha = 0.65f))
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = cardBg,
+                                            border = BorderStroke(1.dp, cardBorder),
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Text(
-                                                text = item.statusTag,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = fg,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                            )
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Surface(
+                                                        color = badgeBg,
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.65f))
+                                                    ) {
+                                                        Text(
+                                                            text = WidgetSnapshotStore.displayStatusBadge(item),
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = badgeFg,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                    if (item.rightTag.isNotBlank()) {
+                                                        val tagColor = when (item.rightTagTone) {
+                                                            "RED" -> RedAlert
+                                                            "GOLD" -> GoldAccent
+                                                            else -> Color(0xFFA1A1AA)
+                                                        }
+                                                        Text(
+                                                            text = item.rightTag,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = tagColor
+                                                        )
+                                                    }
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = item.title,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0xFFFAFAFA),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        val windowLine = WidgetSnapshotStore.displayWindowLine(item)
+                                                        if (windowLine.isNotBlank()) {
+                                                            Text(
+                                                                text = windowLine,
+                                                                fontSize = 11.sp,
+                                                                color = Color(0xFFA1A1AA),
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                    if (WidgetSnapshotStore.canQuickComplete(item)) {
+                                                        val isConfirm = item.badgeTone == WidgetBadgeTone.GOLD
+                                                        val checkTint = if (isConfirm) GoldAccent else BrandGreen
+                                                        val checkBg = if (isConfirm) Color(0xFF28210B) else Color(0xFF132A1B)
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(28.dp)
+                                                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                                                .background(checkBg)
+                                                                .border(1.dp, checkTint, androidx.compose.foundation.shape.CircleShape),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.CheckCircle,
+                                                                contentDescription = null,
+                                                                tint = checkTint,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (item.progressPercent >= 0) {
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "${item.progressPercent}%",
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = BrandGreen
+                                                        )
+                                                        Text(
+                                                            text = item.metaLabel,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0xFFFAFAFA),
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                    LinearProgressIndicator(
+                                                        progress = { (item.progressPercent / 100f).coerceIn(0f, 1f) },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(5.dp)
+                                                            .clip(RoundedCornerShape(4.dp)),
+                                                        color = BrandGreen,
+                                                        trackColor = Color(0xFF242429),
+                                                        strokeCap = StrokeCap.Round
+                                                    )
+                                                } else if (!item.anytime) {
+                                                    val metaColor = when (item.badgeTone) {
+                                                        WidgetBadgeTone.GOLD -> GoldAccent
+                                                        else -> BrandGreen
+                                                    }
+                                                    Text(
+                                                        text = item.metaLabel,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = metaColor,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.padding(top = 2.dp)
+                                                    )
+                                                }
+                                            }
                                         }
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFFFAFAFA),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            text = item.metaLabel,
-                                            fontSize = 10.sp,
-                                            color = Color(0xFFA1A1AA),
-                                            maxLines = 1
-                                        )
                                     }
                                 }
                             }

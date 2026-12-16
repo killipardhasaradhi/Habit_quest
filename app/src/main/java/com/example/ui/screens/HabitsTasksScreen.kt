@@ -97,11 +97,11 @@ import com.example.core.ReminderSchedule
 import com.example.domain.model.CheckInStatus
 import com.example.domain.model.HabitCheckIn
 import com.example.domain.model.HabitItem
-import com.example.domain.model.HabitType
 import com.example.domain.model.TaskItem
 import com.example.domain.model.VisibilityScope
 import com.example.engines.AiCoachRecommendationResult
 import com.example.engines.Engine2TrackingRepository
+import com.example.engines.Engine2TrackingRepository.Companion.HabitWindowPhase
 import com.example.ui.HabitQuestDashboardData
 import com.example.ui.HabitQuestViewModel
 import com.example.ui.components.EmptyStateCard
@@ -286,7 +286,7 @@ fun HabitsTasksScreen(
                 var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
                 LaunchedEffect(Unit) {
                     while (true) {
-                        delay(15_000L)
+                        delay(1_000L)
                         nowMillis = System.currentTimeMillis()
                     }
                 }
@@ -336,7 +336,6 @@ fun HabitsTasksScreen(
                         }
                     }
                 }
-                var loggingHabit by remember { mutableStateOf<HabitItem?>(null) }
                 val doneIds = remember(doneHabitsToday) { doneHabitsToday.map { it.id }.toSet() }
                 val missedIds = remember(missedHabitsToday) { missedHabitsToday.map { it.id }.toSet() }
                 val activeOpenHabits = remember(activeHabits, doneIds, missedIds) {
@@ -443,7 +442,6 @@ fun HabitsTasksScreen(
                                                 val todayCheckIn = data.todayCheckInMap[habit.id]
                                                 HabitDetailCard(
                                                     habit = habit,
-                                                    todayCheckIn = todayCheckIn,
                                                     todayStatus = when {
                                                         habit.id in doneIds -> {
                                                             val raw = CheckInStatus.fromRaw(todayCheckIn?.status)
@@ -454,25 +452,18 @@ fun HabitsTasksScreen(
                                                             .takeIf { it == CheckInStatus.PARTIAL }
                                                     },
                                                     isScheduledToday = Engine2TrackingRepository.isHabitScheduledForDate(habit, data.todayDateKey),
+                                                    todayDateKey = data.todayDateKey,
+                                                    nowMillis = nowMillis,
                                                     checkIns = checkInsByHabit[habit.id].orEmpty(),
                                                     reminder = data.reminderByItemId[habit.id],
-                                                    onQuickCompleteYesNo = {
+                                                    onQuickComplete = {
                                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        viewModel.logHabitCheckIn(habit, habit.targetValue, confirmAtMostDone = true)
-                                                    },
-                                                    onIncrementMeasurable = {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        val nextVal = ((todayCheckIn?.loggedValue ?: 0L) + 1L).coerceAtMost(100000L)
-                                                        viewModel.logHabitCheckIn(habit, nextVal)
-                                                    },
-                                                    onOpenLogDialog = { loggingHabit = habit },
-                                                    onConfirmAtMostDone = {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        viewModel.logHabitCheckIn(
-                                                            habit,
-                                                            todayCheckIn?.loggedValue ?: 0L,
-                                                            confirmAtMostDone = true
-                                                        )
+                                                        val targetVal = if (habit.reduceGoal) {
+                                                            todayCheckIn?.loggedValue ?: 0L
+                                                        } else {
+                                                            habit.targetValue
+                                                        }
+                                                        viewModel.logHabitCheckIn(habit, targetVal, confirmAtMostDone = true)
                                                     },
                                                     onMarkRestDay = {
                                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -483,7 +474,7 @@ fun HabitsTasksScreen(
                                                             itemId = habit.id,
                                                             kind = ReminderKind.HABIT,
                                                             title = habit.title,
-                                                            subtitle = "Goal: ${habit.targetValue} ${habit.unit}",
+                                                            subtitle = habit.category,
                                                             hour = h,
                                                             minute = m,
                                                             enabled = enabled,
@@ -498,18 +489,6 @@ fun HabitsTasksScreen(
                                                 )
                                             }
                                         }
-                                    }
-                                    val activeLogTarget = loggingHabit
-                                    if (activeLogTarget != null) {
-                                        HabitLogValueDialog(
-                                            habit = activeLogTarget,
-                                            currentValue = data.todayCheckInMap[activeLogTarget.id]?.loggedValue ?: 0L,
-                                            onDismiss = { loggingHabit = null },
-                                            onConfirmValue = { newVal ->
-                                                viewModel.logHabitCheckIn(activeLogTarget, newVal)
-                                                loggingHabit = null
-                                            }
-                                        )
                                     }
                                 }
 
@@ -624,15 +603,13 @@ fun HabitsTasksScreen(
 @Composable
 private fun HabitDetailCard(
     habit: HabitItem,
-    todayCheckIn: HabitCheckIn?,
     todayStatus: CheckInStatus?,
     isScheduledToday: Boolean,
+    todayDateKey: String,
+    nowMillis: Long,
     checkIns: List<HabitCheckIn>,
     reminder: ReminderSchedule?,
-    onQuickCompleteYesNo: () -> Unit,
-    onIncrementMeasurable: () -> Unit,
-    onOpenLogDialog: () -> Unit,
-    onConfirmAtMostDone: () -> Unit,
+    onQuickComplete: () -> Unit,
     onMarkRestDay: () -> Unit,
     onSaveReminder: (enabled: Boolean, hour: Int, minute: Int, daysOfWeek: List<Int>) -> Unit,
     onEdit: () -> Unit,
@@ -642,11 +619,6 @@ private fun HabitDetailCard(
     modifier: Modifier = Modifier
 ) {
     val byDate = remember(checkIns) { checkIns.associateBy { it.dateKey } }
-    val habitType = remember(habit.habitType, habit.targetValue) {
-        Engine2TrackingRepository.effectiveHabitType(habit)
-    }
-    val currentLogged = todayCheckIn?.loggedValue ?: 0L
-    val targetVal = habit.targetValue.coerceAtLeast(1L)
 
     var showReminderEditor by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -693,7 +665,7 @@ private fun HabitDetailCard(
                     }
                     val remText = if (reminder?.enabled == true) " · ${reminder.formattedTime()}" else ""
                     Text(
-                        "${Engine2TrackingRepository.formatWindowLabel(habit)} · ${habit.targetValue} ${habit.unit}$remText",
+                        "${Engine2TrackingRepository.formatWindowLabel(habit)}$remText",
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -817,96 +789,96 @@ private fun HabitDetailCard(
                 }
             }
 
-            if (!habit.paused && isScheduledToday && todayStatus != CheckInStatus.REST_DAY && todayStatus != CheckInStatus.MISSED) {
-                if (habitType == HabitType.MEASURABLE) {
-                    val progressRatio = (currentLogged.toFloat() / targetVal.toFloat()).coerceIn(0f, 1f)
-                    val maxTag = if (habit.reduceGoal) " max" else ""
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "$currentLogged / ${habit.targetValue}$maxTag ${habit.unit}",
-                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = onIncrementMeasurable,
-                                    shape = ControlShape,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .testTag("track_plus_one_habit_${habit.id}")
+            if (!habit.paused && isScheduledToday && todayStatus != CheckInStatus.COMPLETED && todayStatus != CheckInStatus.REST_DAY && todayStatus != CheckInStatus.MISSED) {
+                if (!habit.anytimeToday) {
+                    val (startMs, endMs) = Engine2TrackingRepository.windowBoundsMillisForDate(habit, todayDateKey)
+                    val phase = Engine2TrackingRepository.windowPhaseAt(startMs, endMs, nowMillis)
+                    when (phase) {
+                        HabitWindowPhase.IN_PROGRESS -> {
+                            val totalDuration = (endMs - startMs).coerceAtLeast(1L)
+                            val elapsedMillis = (nowMillis - startMs).coerceIn(0L, totalDuration)
+                            val rawProgress = (elapsedMillis.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
+                            val percentComplete = (rawProgress * 100f).toInt().coerceIn(0, 100)
+                            val remainingMillis = (endMs - nowMillis).coerceAtLeast(0L)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("+1", fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "LIVE · $percentComplete%",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Time left: ${formatTrackDurationLeft(remainingMillis)}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
                                 }
-                                OutlinedButton(
-                                    onClick = onOpenLogDialog,
-                                    shape = ControlShape,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                LinearProgressIndicator(
+                                    progress = { rawProgress },
                                     modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .testTag("track_log_value_habit_${habit.id}")
-                                ) {
-                                    Text("Log", fontWeight = FontWeight.SemiBold)
-                                }
-                                if (habit.reduceGoal && currentLogged <= habit.targetValue && todayStatus != CheckInStatus.COMPLETED) {
-                                    Button(
-                                        onClick = onConfirmAtMostDone,
-                                        shape = ControlShape,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 40.dp)
-                                            .testTag("track_confirm_atmost_${habit.id}")
-                                    ) {
-                                        Text("Done", fontWeight = FontWeight.Bold)
-                                    }
-                                }
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    strokeCap = StrokeCap.Round
+                                )
                             }
                         }
-                        LinearProgressIndicator(
-                            progress = { progressRatio },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            strokeCap = StrokeCap.Round
-                        )
+                        HabitWindowPhase.UPCOMING -> {
+                            val startsInMillis = (startMs - nowMillis).coerceAtLeast(0L)
+                            Text(
+                                text = "Starts in ${formatTrackDurationLeft(startsInMillis)}",
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        HabitWindowPhase.AWAITING_CONFIRMATION -> {
+                            val confirmRemaining = (endMs + Engine2TrackingRepository.CONFIRMATION_WINDOW_MILLIS - nowMillis).coerceAtLeast(0L)
+                            Text(
+                                text = "Confirm · ${formatTrackDurationLeft(confirmRemaining)} left",
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        HabitWindowPhase.EXPIRED -> Unit
                     }
-                } else if (todayStatus != CheckInStatus.COMPLETED) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onQuickComplete,
+                        shape = ControlShape,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("track_complete_habit_${habit.id}")
                     ) {
-                        Button(
-                            onClick = onQuickCompleteYesNo,
-                            shape = ControlShape,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .testTag("track_complete_habit_${habit.id}")
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Mark Done", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                        }
-                        OutlinedButton(
-                            onClick = onMarkRestDay,
-                            shape = ControlShape,
-                            modifier = Modifier
-                                .height(42.dp)
-                                .testTag("track_rest_habit_${habit.id}")
-                        ) {
-                            Icon(Icons.Default.Bedtime, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Rest", maxLines = 1, softWrap = false)
-                        }
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Mark Done", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onMarkRestDay,
+                        shape = ControlShape,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("track_rest_habit_${habit.id}")
+                    ) {
+                        Icon(Icons.Default.Bedtime, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Rest", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -1227,3 +1199,16 @@ private fun ManageTaskCard(
         )
     }
 }
+
+private fun formatTrackDurationLeft(millis: Long): String {
+    val totalSeconds = (millis / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%dh %02dm", hours, minutes)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+

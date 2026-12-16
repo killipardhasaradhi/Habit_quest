@@ -436,10 +436,6 @@ fun CreateHabitScreen(
             addAll(seed)
         }
     }
-    var targetStr by remember(initialHabit?.id) {
-        mutableStateOf((initialHabit?.targetValue ?: 30L).coerceAtLeast(1L).toString())
-    }
-    var unit by remember(initialHabit?.id) { mutableStateOf(initialHabit?.unit?.takeIf { it.isNotBlank() } ?: "minutes") }
     val difficulty by remember(initialHabit?.id) { mutableStateOf(HabitDifficulty.fromRaw(initialHabit?.difficulty)) }
     var visibility by remember(initialHabit?.id) { mutableStateOf(VisibilityScope.fromRaw(initialHabit?.visibility)) }
     var startMinuteOfDay by remember(initialHabit?.id) {
@@ -520,44 +516,6 @@ fun CreateHabitScreen(
                         onClick = { category = cat },
                         shape = ControlShape,
                         label = { Text(cat) }
-                    )
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = targetStr,
-                    onValueChange = { targetStr = it.filter { c -> c.isDigit() }.take(5) },
-                    label = { Text("Daily target") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    shape = ControlShape,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("habit_target_input")
-                )
-                OutlinedTextField(
-                    value = unit,
-                    onValueChange = { unit = it.take(30) },
-                    label = { Text("Unit") },
-                    singleLine = true,
-                    shape = ControlShape,
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .testTag("habit_unit_input")
-                )
-            }
-
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf("minutes", "pages", "questions", "sessions", "km").forEach { preset ->
-                    FilterChip(
-                        selected = unit.equals(preset, ignoreCase = true),
-                        onClick = { unit = preset },
-                        shape = ControlShape,
-                        label = { Text(preset) }
                     )
                 }
             }
@@ -777,26 +735,23 @@ fun CreateHabitScreen(
 
             Spacer(Modifier.height(4.dp))
 
-            val isTargetValid = unit.trim().isNotEmpty() && (targetStr.toLongOrNull() ?: 0L) >= 1L
             val saveInteraction = remember { MutableInteractionSource() }
             Button(
-                enabled = title.trim().isNotEmpty() && isTargetValid,
+                enabled = title.trim().isNotEmpty(),
                 onClick = {
-                    val target = (targetStr.toLongOrNull() ?: 1L).coerceAtLeast(1L)
                     val days = if (scheduleType == ScheduleType.WEEKLY_DAYS) selectedDays.sorted() else listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L)
-                    val hType = if (target > 1L) HabitType.MEASURABLE else HabitType.YES_NO
                     onCreate(
                         title, desc, category, scheduleType, days,
                         days.size.toLong(),
-                        target, target, unit.trim(),
-                        initialHabit?.reduceGoal ?: false,
+                        1L, 1L, "check-in",
+                        false,
                         difficulty,
                         PriorityLevel.fromRaw(initialHabit?.priority),
                         visibility,
                         startMinuteOfDay.toLong(),
                         endMinuteOfDay.toLong(),
                         stackAfterId, reminderEnabled, reminderHour, reminderMinute,
-                        hType,
+                        HabitType.YES_NO,
                         anytimeToday,
                         initialHabit?.colorHex ?: "#22C55E",
                         initialHabit?.promptQuestion ?: "",
@@ -815,87 +770,5 @@ fun CreateHabitScreen(
             }
         }
     }
-}
-
-@Composable
-fun HabitLogValueDialog(
-    habit: HabitItem,
-    currentValue: Long,
-    onDismiss: () -> Unit,
-    onConfirmValue: (Long) -> Unit
-) {
-    var inputStr by remember(habit.id, currentValue) {
-        mutableStateOf(currentValue.coerceAtLeast(0L).toString())
-    }
-    val parsed = inputStr.toLongOrNull()?.coerceIn(0L, 100000L)
-    val accentColor = remember(habit.colorHex) { parseSafeColor(habit.colorHex) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = CardShape,
-        title = {
-            Text(
-                text = habit.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = habit.promptQuestion.ifBlank {
-                        val qualifier = if (habit.reduceGoal) "At most " else ""
-                        "Target: $qualifier${habit.targetValue} ${habit.unit}"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = inputStr,
-                    onValueChange = { inputStr = it.filter { ch -> ch.isDigit() }.take(5) },
-                    label = { Text("Logged ${habit.unit}") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    shape = ControlShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("habit_log_value_input")
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val base = parsed ?: 0L
-                    listOf(
-                        "+1" to (base + 1L),
-                        "+5" to (base + 5L),
-                        "Target (${habit.targetValue})" to habit.targetValue
-                    ).forEach { (label, targetNum) ->
-                        FilterChip(
-                            selected = parsed == targetNum,
-                            onClick = { inputStr = targetNum.coerceIn(0L, 100000L).toString() },
-                            shape = ControlShape,
-                            label = { Text(label) }
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = parsed != null,
-                onClick = { if (parsed != null) onConfirmValue(parsed) },
-                shape = ControlShape,
-                modifier = Modifier.testTag("confirm_habit_log_value_button")
-            ) {
-                Text("Save", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, shape = ControlShape) {
-                Text("Cancel", color = accentColor)
-            }
-        }
-    )
 }
 
