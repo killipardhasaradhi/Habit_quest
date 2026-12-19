@@ -9,8 +9,10 @@ import com.example.domain.model.Challenge
 import com.example.domain.model.ChallengeCreatorRole
 import com.example.domain.model.ChallengeMembership
 import com.example.domain.model.CollegeCommunity
+import com.example.domain.model.CollegeMembershipRequest
 import com.example.domain.model.Competition
 import com.example.domain.model.CompetitionScope
+import com.example.domain.model.EvidenceSubmission
 import com.example.domain.model.Friendship
 import com.example.domain.model.GroupChallenge
 import com.example.domain.model.ModerationReport
@@ -33,6 +35,14 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+
+data class ChallengeProgressOutcome(
+    val completedMembership: ChallengeMembership? = null,
+    val pendingReview: Boolean = false,
+    val submissionId: String = "",
+    val currentProgress: Long = 0L,
+    val targetValue: Long = 1L
+)
 
 class Engine3CommunityRepository(
     private val db: FirebaseFirestore,
@@ -391,27 +401,29 @@ class Engine3CommunityRepository(
     }
 
     /**
-     * Validates verificationMode rules client-side and delegates authoritative progress &
-     * completion state transitions to the trusted `recordChallengeProgress` Cloud Function.
-     * Direct `markComplete` bypasses are removed.
+     * Validates verificationMode rules client-side and delegates authoritative progress,
+     * PENDING_REVIEW evidence submissions, and completion transitions to the trusted
+     * `recordChallengeProgress` Cloud Function.
      */
     suspend fun logChallengeProgress(
         challenge: Challenge,
         currentMembership: ChallengeMembership,
         delta: Long,
         evidenceNote: String = ""
-    ): Result<ChallengeMembership?> {
+    ): Result<ChallengeProgressOutcome> {
         return try {
             requireUserId()
             val mode = VerificationMode.fromRaw(challenge.verificationMode)
-            if (mode == VerificationMode.FRIEND || mode == VerificationMode.ORGANISER) {
-                return Result.failure(
-                    IllegalStateException("This challenge requires $mode verification and cannot be self-completed.")
-                )
-            }
             if (mode == VerificationMode.EVIDENCE && evidenceNote.trim().length < 10) {
                 return Result.failure(
                     IllegalArgumentException("Provide an evidence note or proof link (at least 10 characters).")
+                )
+            }
+            if ((mode == VerificationMode.FRIEND || mode == VerificationMode.ORGANISER) &&
+                evidenceNote.trim().length < 3
+            ) {
+                return Result.failure(
+                    IllegalArgumentException("Add a short verification note (at least 3 characters).")
                 )
             }
             val safeDelta = delta.coerceIn(1L, 1000L)
@@ -423,15 +435,90 @@ class Engine3CommunityRepository(
                 evidenceNote = evidenceNote.trim()
             ).getOrThrow()
 
-            val newlyCompleted = if (currentMembership.status != "COMPLETED" && res.newlyCompleted) {
-                currentMembership.copy(currentProgress = res.currentProgress, status = "COMPLETED")
+            val newlyCompleted = if (!res.pendingReview &&
+                currentMembership.status != "COMPLETED" &&
+                res.newlyCompleted
+            ) {
+                currentMembership.copy(
+                    currentProgress = res.currentProgress,
+                    status = "COMPLETED",
+                    completionVerified = true
+                )
             } else null
-            Result.success(newlyCompleted)
+
+            Result.success(
+                ChallengeProgressOutcome(
+                    completedMembership = newlyCompleted,
+                    pendingReview = res.pendingReview,
+                    submissionId = res.submissionId,
+                    currentProgress = res.currentProgress,
+                    targetValue = res.targetValue
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    suspend fun loadPendingEvidenceForReview(
+        userId: String,
+        friendIds: List<String>,
+        isAdmin: Boolean
+    ): List<EvidenceSubmission> {
+        if (auth.currentUser?.uid != userId) return emptyList()
+        val results = linkedMapOf<String, EvidenceSubmission>()
+        // 1. Submissions for challenges created by current user
+        runCatching {
+            db.collection("evidence_submissions")
+                .whereEqualTo("creatorId", userId)
+                .whereEqualTo("status", "PENDING_REVIEW")
+                .limit(30)
+                .get().await()
+                .toObjects(EvidenceSubmission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .forEach { if (it.submitterId != userId) results[it.id] = it }
+        }
+        // 2. Global admin queue
+        if (isAdmin) {
+            runCatching {
+                db.collection("evidence_submissions")
+                    .whereEqualTo("status", "PENDING_REVIEW")
+                    .limit(40)
+                    .get().await()
+                    .toObjects(EvidenceSubmission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .forEach { if (it.submitterId != userId) results[it.id] = it }
+            }
+        }
+        // 3. Accepted friends' FRIEND/EVIDENCE submissions (explicitly constrained to satisfy security rules)
+        for (fid in friendIds.take(10)) {
+            if (fid == userId || fid.isBlank()) continue
+            runCatching {
+                db.collection("evidence_submissions")
+                    .whereEqualTo("submitterId", fid)
+                    .whereIn("verificationMode", listOf(VerificationMode.FRIEND.name, VerificationMode.EVIDENCE.name))
+                    .whereEqualTo("status", "PENDING_REVIEW")
+                    .limit(10)
+                    .get().await()
+                    .toObjects(EvidenceSubmission::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .forEach { results[it.id] = it }
+            }
+        }
+        return results.values.toList()
+    }
+
+    suspend fun reviewEvidenceSubmission(
+        submissionId: String,
+        approve: Boolean,
+        reviewNote: String = ""
+    ): Result<String> = try {
+        requireUserId()
+        val res = trustedBackend.reviewChallengeEvidence(submissionId, approve, reviewNote).getOrThrow()
+        Result.success(res.status)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     // --- FRIENDSHIPS (SOC-01..04) ---
@@ -932,14 +1019,66 @@ class Engine3CommunityRepository(
         }
     }
 
-    suspend fun joinVerifiedCollege(profile: UserProfile, college: CollegeCommunity): Result<Unit> = try {
+    /**
+     * Requests verified college membership through the trusted backend.
+     * Selecting a college NEVER self-assigns `verifiedCollegeId` or increments `memberCount`.
+     */
+    suspend fun joinVerifiedCollege(
+        profile: UserProfile,
+        college: CollegeCommunity,
+        studentNote: String = ""
+    ): Result<String> = try {
         requireUserId()
         if (profile.verifiedCollegeId == college.id) {
-            Result.success(Unit)
+            Result.success("APPROVED")
         } else {
-            trustedBackend.setCollegeMembership(college.id).getOrThrow()
-            Result.success(Unit)
+            val status = trustedBackend.requestCollegeMembership(college.id, studentNote).getOrThrow()
+            Result.success(status)
         }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    fun observeMyCollegeMembershipRequests(userId: String): Flow<List<CollegeMembershipRequest>> = flow {
+        val path = "college_membership_requests"
+        db.collection("college_membership_requests")
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .catch { error ->
+                val fsError = generateSequence(error) { it.cause }.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                if (fsError == null && error is CancellationException) throw error
+                if (auth.currentUser?.uid == userId) handleFirestoreError(fsError ?: error, OperationType.LIST, path)
+                throw error
+            }
+            .collect { snap ->
+                emit(snap.toObjects(CollegeMembershipRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+            }
+    }
+
+    suspend fun loadCollegeMembershipRequestsForAdmin(): Result<List<CollegeMembershipRequest>> {
+        val path = "college_membership_requests"
+        return try {
+            requireUserId()
+            val snap = db.collection("college_membership_requests").limit(50).get().await()
+            Result.success(snap.toObjects(CollegeMembershipRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reviewCollegeMembershipRequest(
+        requestId: String,
+        approve: Boolean,
+        reviewNote: String = ""
+    ): Result<String> = try {
+        requireUserId()
+        val status = trustedBackend.reviewCollegeMembershipRequest(requestId, approve, reviewNote).getOrThrow()
+        Result.success(status)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

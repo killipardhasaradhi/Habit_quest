@@ -19,13 +19,23 @@ data class BackendChallengeProgressResponse(
     val currentProgress: Long,
     val targetValue: Long,
     val status: String,
-    val newlyCompleted: Boolean
+    val newlyCompleted: Boolean,
+    val pendingReview: Boolean = false,
+    val submissionId: String = ""
+)
+
+data class BackendEvidenceReviewResponse(
+    val status: String,
+    val newlyCompleted: Boolean,
+    val xpAdded: Long,
+    val coinsAdded: Long
 )
 
 /**
  * Abstraction for privileged operations enforced exclusively by deployed
  * Firebase Cloud Functions (no direct client-side Firestore mutations of
- * XP, coins, redemptions, challenge completions, or admin roles).
+ * XP, coins, redemptions, challenge completions, evidence approvals,
+ * verified college membership, or admin roles).
  */
 interface TrustedBackendClient {
     suspend fun awardActivityXp(sourceType: String, sourceId: String): Result<BackendXpAwardResponse>
@@ -36,7 +46,21 @@ interface TrustedBackendClient {
         dateKey: String,
         evidenceNote: String = ""
     ): Result<BackendChallengeProgressResponse>
+    suspend fun reviewChallengeEvidence(
+        submissionId: String,
+        approve: Boolean,
+        reviewNote: String = ""
+    ): Result<BackendEvidenceReviewResponse>
     suspend fun setCollegeMembership(collegeId: String?): Result<String>
+    suspend fun requestCollegeMembership(
+        collegeId: String,
+        studentNote: String = ""
+    ): Result<String>
+    suspend fun reviewCollegeMembershipRequest(
+        requestId: String,
+        approve: Boolean,
+        reviewNote: String = ""
+    ): Result<String>
     suspend fun setUserRole(targetUid: String, role: String, collegeAdminId: String = ""): Result<Unit>
     suspend fun reviewOrganiserRequest(requestId: String, approve: Boolean): Result<String>
 }
@@ -126,13 +150,45 @@ class FirebaseTrustedBackendClient(
                 currentProgress = (map["currentProgress"] as? Number)?.toLong() ?: 0L,
                 targetValue = (map["targetValue"] as? Number)?.toLong() ?: 1L,
                 status = map["status"] as? String ?: "ACTIVE",
-                newlyCompleted = map["newlyCompleted"] as? Boolean ?: false
+                newlyCompleted = map["newlyCompleted"] as? Boolean ?: false,
+                pendingReview = map["pendingReview"] as? Boolean ?: false,
+                submissionId = map["submissionId"] as? String ?: ""
             )
         )
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         Result.failure(mapError(e, "Could not verify challenge progress with backend."))
+    }
+
+    override suspend fun reviewChallengeEvidence(
+        submissionId: String,
+        approve: Boolean,
+        reviewNote: String
+    ): Result<BackendEvidenceReviewResponse> = try {
+        val payload = hashMapOf<String, Any>(
+            "submissionId" to submissionId,
+            "approve" to approve,
+            "reviewNote" to reviewNote.trim().take(400)
+        )
+        val result = functionsProvider()
+            .getHttpsCallable("reviewChallengeEvidence")
+            .call(payload)
+            .await()
+        @Suppress("UNCHECKED_CAST")
+        val map = result.getData() as? Map<String, Any?> ?: emptyMap()
+        Result.success(
+            BackendEvidenceReviewResponse(
+                status = map["status"] as? String ?: if (approve) "APPROVED" else "REJECTED",
+                newlyCompleted = map["newlyCompleted"] as? Boolean ?: false,
+                xpAdded = (map["xpAdded"] as? Number)?.toLong() ?: 0L,
+                coinsAdded = (map["coinsAdded"] as? Number)?.toLong() ?: 0L
+            )
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(mapError(e, "Could not review challenge evidence submission."))
     }
 
     override suspend fun setCollegeMembership(collegeId: String?): Result<String> = try {
@@ -150,6 +206,50 @@ class FirebaseTrustedBackendClient(
         throw e
     } catch (e: Exception) {
         Result.failure(mapError(e, "Could not update college membership."))
+    }
+
+    override suspend fun requestCollegeMembership(
+        collegeId: String,
+        studentNote: String
+    ): Result<String> = try {
+        val payload = hashMapOf<String, Any>(
+            "collegeId" to collegeId.trim(),
+            "studentNote" to studentNote.trim().take(400)
+        )
+        val result = functionsProvider()
+            .getHttpsCallable("requestCollegeMembership")
+            .call(payload)
+            .await()
+        @Suppress("UNCHECKED_CAST")
+        val map = result.getData() as? Map<String, Any?> ?: emptyMap()
+        Result.success(map["status"] as? String ?: "PENDING")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(mapError(e, "Could not request college membership verification."))
+    }
+
+    override suspend fun reviewCollegeMembershipRequest(
+        requestId: String,
+        approve: Boolean,
+        reviewNote: String
+    ): Result<String> = try {
+        val payload = hashMapOf<String, Any>(
+            "requestId" to requestId.trim(),
+            "approve" to approve,
+            "reviewNote" to reviewNote.trim().take(400)
+        )
+        val result = functionsProvider()
+            .getHttpsCallable("reviewCollegeMembershipRequest")
+            .call(payload)
+            .await()
+        @Suppress("UNCHECKED_CAST")
+        val map = result.getData() as? Map<String, Any?> ?: emptyMap()
+        Result.success(map["status"] as? String ?: if (approve) "APPROVED" else "REJECTED")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(mapError(e, "Could not review college membership request."))
     }
 
     override suspend fun setUserRole(

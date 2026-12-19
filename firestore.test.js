@@ -755,3 +755,460 @@ test("College admin permissions are strictly scoped to their authorised college"
   // Trusted global admin can manage verified colleges
   await assertSucceeds(adminContext().collection("colleges").doc("college_b").delete());
 });
+
+// --- PHASE 1.1 SECURITY CORRECTION TESTS ---
+
+test("Phase 1.1 (1): Cannot create pre-completed task to farm XP; normal create->complete flow succeeds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = pastDate(2000);
+
+  // Blocked: creating a task already marked completed: true
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("task_forged").set({
+      userId: ALICE_UID,
+      title: "Fake Completed Task",
+      category: "Study",
+      priority: "HIGH",
+      dueDateMillis: Date.now(),
+      completed: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Legitimate flow: create with completed: false, then mark completed: true
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("task_legit").set({
+      userId: ALICE_UID,
+      title: "Read Chapter 4",
+      category: "Study",
+      priority: "MEDIUM",
+      dueDateMillis: Date.now(),
+      completed: false,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("task_legit").update({
+      completed: true,
+      completedAtMillis: Date.now(),
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Phase 1.1 (2): Cannot create habit with forged streak, malformed dateKey check-in, or forge activity_events", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = pastDate(2000);
+
+  // Blocked: creating habit with pre-loaded streak
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("habits").doc("hab_forged").set({
+      userId: ALICE_UID,
+      title: "Forged Streak Habit",
+      category: "Study",
+      scheduleType: "DAILY",
+      weeklyTargetCount: 7,
+      targetValue: 1,
+      minCompletionValue: 1,
+      unit: "sessions",
+      reduceGoal: false,
+      difficulty: "MEDIUM",
+      priority: "MEDIUM",
+      visibility: "PRIVATE",
+      paused: false,
+      archived: false,
+      currentStreak: 30,
+      bestStreak: 30,
+      startDateKey: "2026-12-01",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Legitimate habit creation starts at streak 0
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("habits").doc("hab_ok").set({
+      userId: ALICE_UID,
+      title: "Daily Study",
+      category: "Study",
+      scheduleType: "DAILY",
+      weeklyTargetCount: 7,
+      targetValue: 1,
+      minCompletionValue: 1,
+      unit: "sessions",
+      reduceGoal: false,
+      difficulty: "MEDIUM",
+      priority: "MEDIUM",
+      visibility: "PRIVATE",
+      paused: false,
+      archived: false,
+      currentStreak: 0,
+      bestStreak: 0,
+      startDateKey: "2026-12-01",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Blocked: malformed check-in dateKey
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("checkins").doc("hab_ok_bad").set({
+      userId: ALICE_UID,
+      habitId: "hab_ok",
+      dateKey: "2026/12/19",
+      loggedValue: 1,
+      targetValue: 1,
+      status: "COMPLETED",
+      editCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Legitimate YYYY-MM-DD check-in succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("checkins").doc("hab_ok_2026-12-19").set({
+      userId: ALICE_UID,
+      habitId: "hab_ok",
+      dateKey: "2026-12-19",
+      loggedValue: 1,
+      targetValue: 1,
+      status: "COMPLETED",
+      editCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Blocked: client cannot forge or alter server-only activity_events
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activity_events").doc("CHECKIN_hab_ok_2026-12-19").set({
+      userId: ALICE_UID,
+      sourceType: "CHECKIN",
+      sourceId: "hab_ok_2026-12-19",
+      habitId: "hab_ok",
+      dateKey: "2026-12-19",
+      verifiedAt: now,
+    })
+  );
+  await seedDoc(`users/${ALICE_UID}/activity_events/CHECKIN_hab_ok_2026-12-19`, {
+    userId: ALICE_UID,
+    sourceType: "CHECKIN",
+    sourceId: "hab_ok_2026-12-19",
+    habitId: "hab_ok",
+    dateKey: "2026-12-19",
+    verifiedAt: now,
+  });
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activity_events").doc("CHECKIN_hab_ok_2026-12-19").get()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activity_events").doc("CHECKIN_hab_ok_2026-12-19").delete()
+  );
+});
+
+test("Phase 1.1 (3 & 4): Evidence submissions stay server-controlled; self-approval & unauthorized reads blocked", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = pastDate(2000);
+
+  // Seed challenge membership in PENDING_REVIEW (server-only transition)
+  await seedDoc(`users/${ALICE_UID}/challenge_memberships/chl_ev`, {
+    userId: ALICE_UID,
+    challengeId: "chl_ev",
+    challengeTitle: "Lab Report Sprint",
+    targetValue: 5,
+    unit: "reports",
+    currentProgress: 0,
+    status: "ACTIVE",
+    xpReward: 120,
+    completionVerified: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Blocked: client cannot self-transition to PENDING_REVIEW, COMPLETED, or completionVerified: true
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("challenge_memberships").doc("chl_ev").update({
+      status: "PENDING_REVIEW",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("challenge_memberships").doc("chl_ev").update({
+      status: "COMPLETED",
+      completionVerified: true,
+      currentProgress: 5,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Blocked: client cannot create or approve /evidence_submissions
+  await assertFails(
+    aliceDb.collection("evidence_submissions").doc("sub_forged").set({
+      submissionId: "sub_forged",
+      challengeId: "chl_ev",
+      creatorId: BOB_UID,
+      submitterId: ALICE_UID,
+      verificationMode: "EVIDENCE",
+      status: "APPROVED",
+      evidenceNote: "I promise I did it!",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Seed server-written EVIDENCE submission (Alice submitter, Bob accepted friend, Charlie stranger)
+  await seedDoc(`friendships/${pairId(ALICE_UID, BOB_UID)}`, {
+    userIds: [ALICE_UID, BOB_UID].sort(),
+    requesterId: ALICE_UID,
+    recipientId: BOB_UID,
+    requesterName: "Alice",
+    recipientName: "Bob",
+    status: "ACCEPTED",
+    createdAt: now,
+    updatedAt: now,
+  });
+  await seedDoc("evidence_submissions/sub_ev_1", {
+    submissionId: "sub_ev_1",
+    challengeId: "chl_ev",
+    creatorId: "org_uid_1",
+    collegeId: "",
+    submitterId: ALICE_UID,
+    verificationMode: "EVIDENCE",
+    requestedDelta: 1,
+    dateKey: "2026-12-19",
+    evidenceNote: "Completed lab report draft #1 with citations.",
+    status: "PENDING_REVIEW",
+    createdAt: now,
+    updatedAt: now,
+  });
+  await seedDoc("evidence_submissions/sub_org_1", {
+    submissionId: "sub_org_1",
+    challengeId: "chl_org",
+    creatorId: "org_uid_1",
+    collegeId: "college_a",
+    submitterId: ALICE_UID,
+    verificationMode: "ORGANISER",
+    requestedDelta: 1,
+    dateKey: "2026-12-19",
+    evidenceNote: "Attended official college seminar.",
+    status: "PENDING_REVIEW",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Submitter and accepted friend can READ EVIDENCE submission; stranger cannot
+  await assertSucceeds(aliceDb.collection("evidence_submissions").doc("sub_ev_1").get());
+  await assertSucceeds(bobDb.collection("evidence_submissions").doc("sub_ev_1").get());
+  await assertFails(charlieDb.collection("evidence_submissions").doc("sub_ev_1").get());
+
+  // Accepted friend CANNOT read ORGANISER-only submission
+  await assertFails(bobDb.collection("evidence_submissions").doc("sub_org_1").get());
+
+  // Submitter CANNOT self-approve via Firestore write
+  await assertFails(
+    aliceDb.collection("evidence_submissions").doc("sub_ev_1").update({
+      status: "APPROVED",
+      reviewerId: ALICE_UID,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Legitimate: user can still leave a PENDING_REVIEW challenge
+  await seedDoc(`users/${ALICE_UID}/challenge_memberships/chl_pending_leave`, {
+    userId: ALICE_UID,
+    challengeId: "chl_pending_leave",
+    challengeTitle: "Pending Challenge",
+    targetValue: 5,
+    unit: "sessions",
+    currentProgress: 0,
+    status: "PENDING_REVIEW",
+    pendingSubmissionId: "sub_ev_1",
+    xpReward: 100,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("challenge_memberships").doc("chl_pending_leave").update({
+      status: "LEFT",
+      updatedAt: pastDate(200),
+    })
+  );
+});
+
+test("Phase 1.1 (5): Cannot self-assign verifiedCollegeId/selectedCollegeId or forge college membership requests", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const collegeAdminDb = testEnv
+    .authenticatedContext("cadmin_1", { collegeAdminId: "college_a", organiser: true, email_verified: true })
+    .firestore();
+  const now = pastDate(2000);
+
+  await seedDoc("colleges/college_a", {
+    name: "College A",
+    city: "City A",
+    verified: true,
+    memberCount: 5,
+    departments: ["CSE"],
+    hostels: ["North"],
+    organiserUids: ["cadmin_1"],
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Blocked: creating profile with pre-populated selectedCollegeId or verifiedCollegeId
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      username: "alice_col",
+      profileVisibility: "PRIVATE",
+      leaderboardOptIn: false,
+      xp: 0,
+      level: 1,
+      coins: 0,
+      role: "STUDENT",
+      selectedCollegeId: "college_a",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await seedDoc(`users/${ALICE_UID}`, {
+    userId: ALICE_UID,
+    displayName: "Alice",
+    username: "alice_col",
+    profileVisibility: "PRIVATE",
+    leaderboardOptIn: false,
+    xp: 0,
+    level: 1,
+    coins: 0,
+    role: "STUDENT",
+    verifiedCollegeId: "",
+    selectedCollegeId: "",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Blocked: updating selectedCollegeId or verifiedCollegeId directly
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ selectedCollegeId: "college_a", updatedAt: pastDate(400) }));
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ verifiedCollegeId: "college_a", updatedAt: pastDate(400) }));
+
+  // Blocked: client creating or approving college_membership_requests
+  await assertFails(
+    aliceDb.collection("college_membership_requests").doc("college_a_alice_uid_1").set({
+      userId: ALICE_UID,
+      collegeId: "college_a",
+      status: "APPROVED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await seedDoc(`college_membership_requests/college_a_${ALICE_UID}`, {
+    requestId: `college_a_${ALICE_UID}`,
+    userId: ALICE_UID,
+    userName: "Alice",
+    collegeId: "college_a",
+    collegeName: "College A",
+    status: "PENDING",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // Owner, college admin of college_a, and global admin can read; Bob cannot
+  await assertSucceeds(aliceDb.collection("college_membership_requests").doc(`college_a_${ALICE_UID}`).get());
+  await assertSucceeds(collegeAdminDb.collection("college_membership_requests").doc(`college_a_${ALICE_UID}`).get());
+  await assertSucceeds(adminContext().collection("college_membership_requests").doc(`college_a_${ALICE_UID}`).get());
+  await assertFails(bobDb.collection("college_membership_requests").doc(`college_a_${ALICE_UID}`).get());
+
+  // Even college admin cannot mutate request directly from client (must use callable)
+  await assertFails(
+    collegeAdminDb.collection("college_membership_requests").doc(`college_a_${ALICE_UID}`).update({
+      status: "APPROVED",
+      updatedAt: pastDate(200),
+    })
+  );
+});
+
+test("Phase 1.1 (6): Root /users/{uid} rejects academic/personal fields on create & update", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = pastDate(2000);
+
+  for (const [field, value] of [
+    ["collegeName", "NIT Trichy"],
+    ["department", "CSE"],
+    ["hostel", "Opal"],
+    ["academicYear", "2nd Year"],
+    ["goals", ["Internships"]],
+  ]) {
+    await assertFails(
+      aliceDb.collection("users").doc(ALICE_UID).set({
+        userId: ALICE_UID,
+        displayName: "Alice",
+        username: "alice_priv2",
+        profileVisibility: "PUBLIC",
+        leaderboardOptIn: true,
+        xp: 0,
+        level: 1,
+        coins: 0,
+        role: "STUDENT",
+        [field]: value,
+        createdAt: now,
+        updatedAt: now,
+      })
+    );
+  }
+
+  // Create clean public profile
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      username: "alice_priv2",
+      profileVisibility: "PUBLIC",
+      leaderboardOptIn: true,
+      xp: 0,
+      level: 1,
+      coins: 0,
+      role: "STUDENT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Blocked: trying to write academic fields onto root doc via update
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      department: "CSE",
+      hostel: "Opal",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Public reader reads root doc without academic fields; private/academic remains blocked
+  await seedDoc(`users/${ALICE_UID}/private/academic`, {
+    userId: ALICE_UID,
+    collegeName: "NIT Trichy",
+    department: "CSE",
+    hostel: "Opal",
+    academicYear: "2nd Year",
+    goals: ["Study daily"],
+    createdAt: now,
+    updatedAt: now,
+  });
+  const pubSnap = await assertSucceeds(bobDb.collection("users").doc(ALICE_UID).get());
+  const pubData = pubSnap.data();
+  for (const field of ["collegeName", "department", "hostel", "academicYear", "goals"]) {
+    if (field in pubData) {
+      throw new Error(`Private field ${field} leaked in public profile doc!`);
+    }
+  }
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("private").doc("academic").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("private").doc("academic").get());
+});

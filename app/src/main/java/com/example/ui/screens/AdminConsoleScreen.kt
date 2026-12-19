@@ -913,6 +913,101 @@ private fun AdminUsersCampusTab(
             }
         }
 
+        item(key = "membership_reqs_header") {
+            SectionHeader(title = "College Membership Requests (${console.collegeMembershipRequests.size})")
+        }
+
+        if (console.collegeMembershipRequests.isEmpty()) {
+            item(key = "no_membership_reqs") {
+                Surface(
+                    shape = CardShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "None",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(console.collegeMembershipRequests, key = { "mreq_${it.id}" }) { req ->
+                Surface(
+                    shape = CardShape,
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${req.userName} · ${formatUniversityName(req.collegeName)}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (req.studentNote.isNotBlank()) {
+                                    Text(
+                                        text = req.studentNote,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            StatBadgeChip(
+                                icon = Icons.Default.Verified,
+                                label = req.status,
+                                containerColor = when (req.status) {
+                                    "APPROVED" -> BrandGreenSoft
+                                    "REJECTED" -> RedSoft
+                                    else -> MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                contentColor = when (req.status) {
+                                    "APPROVED" -> BrandGreen
+                                    "REJECTED" -> RedAlert
+                                    else -> MaterialTheme.colorScheme.secondary
+                                }
+                            )
+                        }
+                        if (req.status == "PENDING") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { viewModel.adminReviewCollegeMembershipRequest(req, false) },
+                                    shape = ControlShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("decline_membership_${req.id}")
+                                ) {
+                                    Text("Decline", maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    onClick = { viewModel.adminReviewCollegeMembershipRequest(req, true) },
+                                    shape = ControlShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("approve_membership_${req.id}")
+                                ) {
+                                    Text("Approve", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item(key = "college_mgmt_header") {
             SectionHeader(
                 title = "Campuses (${console.verifiedColleges.size})",

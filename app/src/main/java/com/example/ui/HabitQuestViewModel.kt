@@ -31,8 +31,10 @@ import com.example.domain.model.Challenge
 import com.example.domain.model.ChallengeMembership
 import com.example.domain.model.CheckInStatus
 import com.example.domain.model.CollegeCommunity
+import com.example.domain.model.CollegeMembershipRequest
 import com.example.domain.model.Competition
 import com.example.domain.model.CompetitionScope
+import com.example.domain.model.EvidenceSubmission
 import com.example.domain.model.Friendship
 import com.example.domain.model.GroupChallenge
 import com.example.domain.model.HabitCheckIn
@@ -112,6 +114,7 @@ data class FocusTimerUiState(
 data class AdminConsoleData(
     val organiserRequests: List<OrganiserRequest> = emptyList(),
     val campusRequests: List<CampusVerificationRequest> = emptyList(),
+    val collegeMembershipRequests: List<CollegeMembershipRequest> = emptyList(),
     val verifiedColleges: List<CollegeCommunity> = emptyList(),
     val reports: List<ModerationReport> = emptyList(),
     val auditLogs: List<AuditLog> = emptyList(),
@@ -335,6 +338,18 @@ class HabitQuestViewModel(
 
     private val _todayDateKey = MutableStateFlow(Engine2TrackingRepository.todayDateKey())
     private val _isTrustedAdmin = MutableStateFlow(false)
+
+    private val _pendingEvidenceReviews = MutableStateFlow<List<EvidenceSubmission>>(emptyList())
+    val pendingEvidenceReviews: StateFlow<List<EvidenceSubmission>> = _pendingEvidenceReviews.asStateFlow()
+
+    val myCollegeMembershipRequests: StateFlow<List<CollegeMembershipRequest>> =
+        engine3.observeMyCollegeMembershipRequests(currentUserId)
+            .catch { emit(emptyList()) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyList()
+            )
 
     private var aiCoachJob: Job? = null
 
@@ -1476,6 +1491,41 @@ class HabitQuestViewModel(
         }
     }
 
+    fun refreshPendingEvidenceReviews() {
+        val data = currentData() ?: return
+        val friendIds = data.friendships
+            .filter { it.status == "ACCEPTED" }
+            .mapNotNull { fr ->
+                val fid = if (fr.requesterId == data.userId) fr.recipientId else fr.requesterId
+                fid.takeIf { it.isNotBlank() }
+            }
+            .distinct()
+        viewModelScope.launch {
+            _pendingEvidenceReviews.value = engine3.loadPendingEvidenceForReview(
+                userId = data.userId,
+                friendIds = friendIds,
+                isAdmin = data.isAdmin
+            )
+        }
+    }
+
+    fun reviewEvidenceSubmission(submissionId: String, approve: Boolean, reviewNote: String = "") {
+        viewModelScope.launch {
+            engine3.reviewEvidenceSubmission(submissionId, approve, reviewNote)
+                .onSuccess { status ->
+                    _snackbarMessage.value = if (status == "APPROVED") {
+                        "Submission approved!"
+                    } else {
+                        "Submission rejected."
+                    }
+                    refreshPendingEvidenceReviews()
+                }
+                .onFailure {
+                    _snackbarMessage.value = it.localizedMessage ?: "Could not review submission."
+                }
+        }
+    }
+
     fun logChallengeProgress(
         challenge: Challenge,
         delta: Long,
@@ -1486,8 +1536,11 @@ class HabitQuestViewModel(
         val profile = data.profile ?: return
         viewModelScope.launch {
             engine3.logChallengeProgress(challenge, membership, delta, evidenceNote)
-                .onSuccess { completedMem ->
-                    if (completedMem != null) {
+                .onSuccess { outcome ->
+                    if (outcome.pendingReview) {
+                        _snackbarMessage.value = "Submitted for review — awaiting authorised approval."
+                        refreshPendingEvidenceReviews()
+                    } else if (outcome.completedMembership != null) {
                         engine4.awardXpOnce(
                             currentProfile = profile,
                             sourceType = XpSourceType.CHALLENGE,
@@ -1509,8 +1562,7 @@ class HabitQuestViewModel(
                             }
                         }
                     } else {
-                        val nextVal = (membership.currentProgress + delta).coerceAtMost(challenge.targetValue)
-                        _snackbarMessage.value = "Logged $nextVal / ${challenge.targetValue} ${challenge.unit}"
+                        _snackbarMessage.value = "Logged ${outcome.currentProgress} / ${outcome.targetValue} ${challenge.unit}"
                     }
                 }
                 .onFailure {
@@ -1732,12 +1784,18 @@ class HabitQuestViewModel(
         }
     }
 
-    fun joinVerifiedCollege(college: CollegeCommunity) {
+    fun joinVerifiedCollege(college: CollegeCommunity, studentNote: String = "") {
         val profile = currentData()?.profile ?: return
         viewModelScope.launch {
-            engine3.joinVerifiedCollege(profile, college)
-                .onSuccess { _snackbarMessage.value = "Joined ${college.name} campus community!" }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not join campus." }
+            engine3.joinVerifiedCollege(profile, college, studentNote)
+                .onSuccess { status ->
+                    _snackbarMessage.value = if (status == "APPROVED") {
+                        "Already a verified member of ${college.name}."
+                    } else {
+                        "Membership verification requested for ${college.name}."
+                    }
+                }
+                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Could not request campus membership." }
         }
     }
 
@@ -2179,6 +2237,7 @@ class HabitQuestViewModel(
             val challengesRes = engine3.loadAllChallengesForAdmin()
             val usersRes = engine1.loadAllUsersForAdmin()
             val campusReqsRes = engine3.loadCampusRequestsForAdmin()
+            val memberReqsRes = engine3.loadCollegeMembershipRequestsForAdmin()
             val collegesRes = engine3.loadVerifiedCollegesForAdmin()
             if (queueRes.isSuccess) {
                 val (reqs, reps) = queueRes.getOrThrow()
@@ -2186,6 +2245,7 @@ class HabitQuestViewModel(
                     AdminConsoleData(
                         organiserRequests = reqs.sortedByDescending { it.status == "PENDING" },
                         campusRequests = campusReqsRes.getOrDefault(emptyList()).sortedByDescending { it.status == "PENDING" },
+                        collegeMembershipRequests = memberReqsRes.getOrDefault(emptyList()).sortedByDescending { it.status == "PENDING" },
                         verifiedColleges = collegesRes.getOrDefault(emptyList()),
                         reports = reps.sortedByDescending { it.status == "OPEN" },
                         auditLogs = logsRes.getOrDefault(emptyList()),
@@ -2198,6 +2258,23 @@ class HabitQuestViewModel(
                     queueRes.exceptionOrNull()?.localizedMessage ?: "Admin access required."
                 )
             }
+        }
+    }
+
+    fun adminReviewCollegeMembershipRequest(req: CollegeMembershipRequest, approve: Boolean) {
+        viewModelScope.launch {
+            engine3.reviewCollegeMembershipRequest(req.id, approve)
+                .onSuccess {
+                    _snackbarMessage.value = if (approve) {
+                        "Verified ${req.userName} for ${req.collegeName}."
+                    } else {
+                        "Declined membership request."
+                    }
+                    loadAdminConsole()
+                }
+                .onFailure {
+                    _snackbarMessage.value = it.localizedMessage ?: "Could not review membership request."
+                }
         }
     }
 

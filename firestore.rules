@@ -107,11 +107,6 @@ service cloud.firestore {
         (!('avatarColorHex' in data) || isBoundedString(data.avatarColorHex, 4, 20)) &&
         (!('avatarIcon' in data) || isBoundedString(data.avatarIcon, 1, 40)) &&
         (!('avatarPhotoBase64' in data) || isBoundedString(data.avatarPhotoBase64, 0, 140000)) &&
-        (!('collegeName' in data) || isBoundedString(data.collegeName, 0, 80)) &&
-        (!('department' in data) || isBoundedString(data.department, 0, 60)) &&
-        (!('hostel' in data) || isBoundedString(data.hostel, 0, 60)) &&
-        (!('academicYear' in data) || isBoundedString(data.academicYear, 0, 30)) &&
-        (!('goals' in data) || (data.goals is list && data.goals.size() <= 10 && (data.goals.size() == 0 || data.goals[0] is string))) &&
         data.profileVisibility in ['PUBLIC', 'FRIENDS', 'GROUPS', 'COLLEGE', 'PRIVATE'] &&
         data.leaderboardOptIn is bool &&
         data.xp is int && data.xp >= 0 && data.xp <= 10000000 &&
@@ -120,8 +115,17 @@ service cloud.firestore {
         (!('unlockedItems' in data) || (data.unlockedItems is list && data.unlockedItems.size() <= 50 && (data.unlockedItems.size() == 0 || data.unlockedItems[0] is string))) &&
         data.role in ['STUDENT', 'ORGANISER', 'ADMIN'] &&
         (!('verifiedCollegeId' in data) || isBoundedString(data.verifiedCollegeId, 0, 128)) &&
+        (!('selectedCollegeId' in data) || isBoundedString(data.selectedCollegeId, 0, 128)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
+    }
+
+    function hasNoAcademicFields(data) {
+      return !('collegeName' in data) &&
+        !('department' in data) &&
+        !('hostel' in data) &&
+        !('academicYear' in data) &&
+        !('goals' in data);
     }
 
     function isValidPrivateSettings(data) {
@@ -206,7 +210,8 @@ service cloud.firestore {
     function isValidCheckIn(data) {
       return isBoundedString(data.userId, 1, 128) &&
         isBoundedString(data.habitId, 1, 128) &&
-        isBoundedString(data.dateKey, 8, 16) &&
+        isBoundedString(data.dateKey, 10, 10) &&
+        data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
         data.loggedValue is int && data.loggedValue >= 0 && data.loggedValue <= 100000 &&
         data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 100000 &&
         data.status in ['COMPLETED', 'PARTIAL', 'MISSED', 'PENDING', 'REST_DAY'] &&
@@ -244,10 +249,16 @@ service cloud.firestore {
         data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 100000 &&
         isBoundedString(data.unit, 1, 30) &&
         data.currentProgress is int && data.currentProgress >= 0 && data.currentProgress <= data.targetValue &&
-        data.status in ['ACTIVE', 'COMPLETED', 'LEFT'] &&
+        data.status in ['ACTIVE', 'PENDING_REVIEW', 'COMPLETED', 'LEFT'] &&
         data.xpReward is int && data.xpReward >= 0 && data.xpReward <= 1000 &&
         (!('lastContributedDateKey' in data) || isBoundedString(data.lastContributedDateKey, 0, 16)) &&
         (!('evidenceNote' in data) || isBoundedString(data.evidenceNote, 0, 400)) &&
+        (!('pendingSubmissionId' in data) || isBoundedString(data.pendingSubmissionId, 0, 160)) &&
+        (!('lastReviewStatus' in data) || isBoundedString(data.lastReviewStatus, 0, 32)) &&
+        (!('lastReviewNote' in data) || isBoundedString(data.lastReviewNote, 0, 400)) &&
+        (!('reviewedBy' in data) || isBoundedString(data.reviewedBy, 0, 128)) &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        (!('completionVerified' in data) || data.completionVerified is bool) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -460,13 +471,18 @@ service cloud.firestore {
         incoming().coins == 0 &&
         (!('unlockedItems' in incoming()) || incoming().unlockedItems.size() == 0) &&
         (!('verifiedCollegeId' in incoming()) || incoming().verifiedCollegeId == '') &&
+        (!('selectedCollegeId' in incoming()) || incoming().selectedCollegeId == '') &&
+        hasNoAcademicFields(incoming()) &&
         incoming().keys().hasAll(['userId', 'displayName', 'username', 'profileVisibility', 'leaderboardOptIn', 'xp', 'level', 'coins', 'role', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'username', 'bio', 'avatarColorHex', 'avatarIcon', 'avatarPhotoBase64', 'collegeName', 'department', 'hostel', 'academicYear', 'goals', 'profileVisibility', 'leaderboardOptIn', 'xp', 'level', 'coins', 'unlockedItems', 'role', 'verifiedCollegeId', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'username', 'bio', 'avatarColorHex', 'avatarIcon', 'avatarPhotoBase64', 'profileVisibility', 'leaderboardOptIn', 'xp', 'level', 'coins', 'unlockedItems', 'role', 'verifiedCollegeId', 'selectedCollegeId', 'createdAt', 'updatedAt']) &&
         isValidUserProfile(incoming());
 
-      // Ordinary users can NEVER directly modify xp, level, coins, unlockedItems, role, or verifiedCollegeId.
-      // Those sensitive mutations are enforced exclusively by trusted Cloud Functions / Admin SDK.
-      allow update: if isValidId(userId) && isSignedIn() && isValidUserProfile(incoming()) && (
+      // Ordinary users can NEVER directly modify xp, level, coins, unlockedItems, role, verifiedCollegeId,
+      // selectedCollegeId, or academic/personal fields (which live exclusively in /users/{uid}/private/academic).
+      // Sensitive mutations are enforced exclusively by trusted Cloud Functions / Admin SDK.
+      allow update: if isValidId(userId) && isSignedIn() &&
+        !incoming().diff(existing()).affectedKeys().hasAny(['collegeName', 'department', 'hostel', 'academicYear', 'goals']) &&
+        isValidUserProfile(incoming()) && (
         (isAdmin() &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
@@ -483,6 +499,7 @@ service cloud.firestore {
           incoming().coins == existing().coins &&
           (!('unlockedItems' in existing()) ? !('unlockedItems' in incoming()) : incoming().unlockedItems == existing().unlockedItems) &&
           (!('verifiedCollegeId' in existing()) ? (!('verifiedCollegeId' in incoming()) || incoming().verifiedCollegeId == '') : incoming().verifiedCollegeId == existing().verifiedCollegeId) &&
+          (!('selectedCollegeId' in existing()) ? (!('selectedCollegeId' in incoming()) || incoming().selectedCollegeId == '') : incoming().selectedCollegeId == existing().selectedCollegeId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'username', 'bio', 'avatarColorHex', 'avatarIcon', 'avatarPhotoBase64',
             'profileVisibility', 'leaderboardOptIn', 'updatedAt'
@@ -519,12 +536,13 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
       }
 
-      // Tasks (Engine 2 - strictly owner-only)
+      // Tasks (Engine 2 - strictly owner-only; cannot be created already completed to prevent XP farming)
       match /tasks/{taskId} {
         allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
         allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(taskId) && isOwner(userId) &&
           incoming().userId == request.auth.uid &&
+          incoming().completed == false &&
           incoming().keys().hasAll(['userId', 'title', 'category', 'priority', 'dueDateMillis', 'completed', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'title', 'notes', 'category', 'priority', 'dueDateMillis', 'startMinuteOfDay', 'endMinuteOfDay', 'completed', 'missed', 'completedAtMillis', 'subtasks', 'completedSubtasks', 'createdAt', 'updatedAt']) &&
           isValidTaskItem(incoming());
@@ -549,6 +567,8 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(habitId) && isOwner(userId) &&
           incoming().userId == request.auth.uid &&
+          incoming().currentStreak == 0 &&
+          incoming().bestStreak == 0 &&
           incoming().keys().hasAll(['userId', 'title', 'category', 'scheduleType', 'weeklyTargetCount', 'targetValue', 'minCompletionValue', 'unit', 'reduceGoal', 'difficulty', 'priority', 'visibility', 'paused', 'archived', 'currentStreak', 'bestStreak', 'startDateKey', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'title', 'description', 'category', 'scheduleType', 'scheduledDays', 'weeklyTargetCount', 'targetValue', 'minCompletionValue', 'unit', 'reduceGoal', 'difficulty', 'priority', 'visibility', 'startMinuteOfDay', 'endMinuteOfDay', 'habitType', 'anytimeToday', 'colorHex', 'promptQuestion', 'routineId', 'stackAfterHabitId', 'paused', 'archived', 'currentStreak', 'bestStreak', 'startDateKey', 'endDateKey', 'createdAt', 'updatedAt']) &&
           isValidHabitItem(incoming());
@@ -578,6 +598,13 @@ service cloud.firestore {
           isValidCheckIn(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['loggedValue', 'targetValue', 'status', 'sourceRoutineId', 'editCount', 'lastEditNote', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(checkinId) && isOwner(userId);
+      }
+
+      // Server-verified activity event log used by awardActivityXp for trustworthy streak & reward checks.
+      match /activity_events/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update, delete: if false;
       }
 
       // Deduplicated XP & Coin Ledger (Engine 4) — strictly server-written, immutable!
@@ -628,7 +655,7 @@ service cloud.firestore {
       }
 
       // Challenge Memberships — owner can join (progress=0, ACTIVE), leave (LEFT), or rejoin (reset to 0, ACTIVE).
-      // Verified progress increments and COMPLETED status are strictly server-controlled via recordChallengeProgress.
+      // Verified progress increments, PENDING_REVIEW, and COMPLETED status are strictly server-controlled.
       match /challenge_memberships/{challengeId} {
         allow get: if isValidId(userId) && isValidId(challengeId) && isOwner(userId);
         allow list: if isOwner(userId);
@@ -637,6 +664,7 @@ service cloud.firestore {
           incoming().challengeId == challengeId &&
           incoming().currentProgress == 0 &&
           incoming().status == 'ACTIVE' &&
+          (!('completionVerified' in incoming()) || incoming().completionVerified == false) &&
           (!exists(/databases/$(database)/documents/challenges/$(challengeId)) ||
             (incoming().targetValue == get(/databases/$(database)/documents/challenges/$(challengeId)).data.targetValue &&
              incoming().xpReward == get(/databases/$(database)/documents/challenges/$(challengeId)).data.xpReward)) &&
@@ -650,8 +678,8 @@ service cloud.firestore {
           incoming().xpReward == existing().xpReward &&
           incoming().createdAt == existing().createdAt &&
           isValidChallengeMembership(incoming()) && (
-            // Leaving an active challenge
-            (existing().status == 'ACTIVE' &&
+            // Leaving an active or pending-review challenge
+            ((existing().status == 'ACTIVE' || existing().status == 'PENDING_REVIEW') &&
               incoming().status == 'LEFT' &&
               incoming().currentProgress == existing().currentProgress &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
@@ -663,6 +691,42 @@ service cloud.firestore {
           );
         allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId);
       }
+    }
+
+    // --- PHASE 1.1: EVIDENCE SUBMISSIONS (STRICTLY SERVER-WRITTEN) ---
+    match /evidence_submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isSignedIn() && (
+        existing().submitterId == request.auth.uid ||
+        existing().creatorId == request.auth.uid ||
+        isAdmin() ||
+        (('collegeId' in existing()) && existing().collegeId != '' && isCollegeAdmin(existing().collegeId)) ||
+        (existing().verificationMode in ['FRIEND', 'EVIDENCE'] &&
+          areAcceptedFriends(existing().submitterId, request.auth.uid))
+      );
+      allow list: if isSignedIn() && (
+        resource.data.submitterId == request.auth.uid ||
+        resource.data.creatorId == request.auth.uid ||
+        isAdmin() ||
+        (('collegeId' in resource.data) && resource.data.collegeId != '' && isCollegeAdmin(resource.data.collegeId)) ||
+        (resource.data.verificationMode in ['FRIEND', 'EVIDENCE'] &&
+          areAcceptedFriends(resource.data.submitterId, request.auth.uid))
+      );
+      allow create, update, delete: if false;
+    }
+
+    // --- PHASE 1.1: COLLEGE MEMBERSHIP VERIFICATION REQUESTS (STRICTLY SERVER-WRITTEN) ---
+    match /college_membership_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        isAdmin() ||
+        isCollegeAdmin(existing().collegeId)
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin() ||
+        isCollegeAdmin(resource.data.collegeId)
+      );
+      allow create, update, delete: if false;
     }
 
     // --- ENGINE 3: CHALLENGES ---

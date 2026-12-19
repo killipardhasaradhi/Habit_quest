@@ -972,4 +972,86 @@ class EnginesUnitTest {
         }
         assertEquals("habitquest-backup-2026-12-19.csv", com.example.core.DataExportFormatter.buildBackupFileName(".csv", cal.timeInMillis))
     }
+
+    @Test
+    fun `phase 1_1 profile defaults are private with empty college verification fields`() {
+        val profile = UserProfile(userId = "u_new", displayName = "New Student")
+        assertEquals(VisibilityScope.PRIVATE.name, profile.profileVisibility)
+        assertFalse(profile.leaderboardOptIn)
+        assertEquals("", profile.verifiedCollegeId)
+        assertEquals("", profile.selectedCollegeId)
+        assertEquals("", profile.collegeName)
+        assertEquals("", profile.department)
+        assertEquals("", profile.hostel)
+        assertEquals("", profile.academicYear)
+        assertTrue(profile.goals.isEmpty())
+
+        val academic = com.example.domain.model.PrivateAcademicProfile(
+            userId = "u_new",
+            collegeName = "State Tech University",
+            department = "Computer Science",
+            hostel = "North Hall",
+            academicYear = "Year 3",
+            goals = listOf("Graduate with honors")
+        )
+        assertEquals("State Tech University", academic.collegeName)
+        assertEquals("North Hall", academic.hostel)
+        assertEquals(listOf("Graduate with honors"), academic.goals)
+    }
+
+    @Test
+    fun `phase 1_1 evidence submission and challenge membership default to unverified pending state`() {
+        val submission = com.example.domain.model.EvidenceSubmission(
+            submissionId = "c1_u1_2026-12-19",
+            challengeId = "c1",
+            submitterId = "u1",
+            verificationMode = com.example.domain.model.VerificationMode.EVIDENCE.name,
+            evidenceNote = "Completed session with verified lab notes"
+        )
+        assertEquals("PENDING_REVIEW", submission.status)
+        assertEquals("", submission.reviewerId)
+        assertNull(submission.reviewedAt)
+
+        val membership = com.example.domain.model.ChallengeMembership(
+            userId = "u1",
+            challengeId = "c1",
+            status = "PENDING_REVIEW",
+            pendingSubmissionId = submission.submissionId
+        )
+        assertEquals("PENDING_REVIEW", membership.status)
+        assertFalse(membership.completionVerified)
+        assertEquals("", membership.reviewedBy)
+        assertNull(membership.reviewedAt)
+
+        val pendingOutcome = com.example.engines.ChallengeProgressOutcome(
+            completedMembership = null,
+            pendingReview = true,
+            submissionId = submission.submissionId,
+            currentProgress = 2L,
+            targetValue = 7L
+        )
+        assertTrue(pendingOutcome.pendingReview)
+        assertNull(pendingOutcome.completedMembership)
+        assertEquals(2L, pendingOutcome.currentProgress)
+    }
+
+    @Test
+    fun `phase 1_1 college membership request defaults to pending and admin console handles empty list`() {
+        val request = com.example.domain.model.CollegeMembershipRequest(
+            requestId = "col1_u1",
+            userId = "u1",
+            collegeId = "col1",
+            collegeName = "State Tech University"
+        )
+        assertEquals("PENDING", request.status)
+        assertEquals("", request.reviewedBy)
+        assertNull(request.reviewedAt)
+
+        val modes = com.example.domain.model.VerificationMode.entries.map { it.name }.toSet()
+        assertEquals(setOf("SELF", "FRIEND", "EVIDENCE", "ORGANISER"), modes)
+
+        val adminData = com.example.ui.AdminConsoleData()
+        assertTrue(adminData.collegeMembershipRequests.isEmpty())
+    }
 }
+

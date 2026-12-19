@@ -96,6 +96,7 @@ data class UserProfile(
     val unlockedItems: List<String> = emptyList(),
     val role: String = UserRole.STUDENT.name,
     val verifiedCollegeId: String = "",
+    val selectedCollegeId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -303,6 +304,55 @@ data class ChallengeMembership(
     val xpReward: Long = 100L,
     val lastContributedDateKey: String = "",
     val evidenceNote: String = "",
+    val pendingSubmissionId: String = "",
+    val lastReviewStatus: String = "",
+    val lastReviewNote: String = "",
+    val reviewedBy: String = "",
+    val reviewedAt: Timestamp? = null,
+    val completionVerified: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class EvidenceSubmission(
+    @DocumentId val id: String = "",
+    val submissionId: String = "",
+    val challengeId: String = "",
+    val challengeTitle: String = "",
+    val creatorId: String = "",
+    val collegeId: String = "",
+    val submitterId: String = "",
+    val submitterName: String = "",
+    val verificationMode: String = VerificationMode.EVIDENCE.name,
+    val requestedDelta: Long = 1L,
+    val unit: String = "sessions",
+    val dateKey: String = "",
+    val evidenceNote: String = "",
+    val status: String = "PENDING_REVIEW",
+    val reviewerId: String = "",
+    val reviewerName: String = "",
+    val reviewNote: String = "",
+    val reviewedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CollegeMembershipRequest(
+    @DocumentId val id: String = "",
+    val requestId: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val collegeId: String = "",
+    val collegeName: String = "",
+    val studentNote: String = "",
+    val status: String = "PENDING",
+    val reviewedBy: String = "",
+    val reviewNote: String = "",
+    val reviewedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

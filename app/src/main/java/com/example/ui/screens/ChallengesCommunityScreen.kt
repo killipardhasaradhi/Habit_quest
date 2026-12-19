@@ -159,6 +159,12 @@ fun ChallengesCommunityScreen(
 
     val selectedGroupId by viewModel.selectedGroupId.collectAsStateWithLifecycle()
     val groupChallenges by viewModel.selectedGroupChallenges.collectAsStateWithLifecycle()
+    val pendingEvidenceReviews by viewModel.pendingEvidenceReviews.collectAsStateWithLifecycle()
+    val myCollegeMembershipRequests by viewModel.myCollegeMembershipRequests.collectAsStateWithLifecycle()
+
+    LaunchedEffect(data.userId, data.friendships.size, data.isAdmin) {
+        viewModel.refreshPendingEvidenceReviews()
+    }
 
     LaunchedEffect(selectedGroupId, data.studyGroups) {
         val gid = selectedGroupId
@@ -417,6 +423,74 @@ fun ChallengesCommunityScreen(
                                          }
                                      }
 
+                                     if (pendingEvidenceReviews.isNotEmpty()) {
+                                         item(key = "pending_evidence_hdr") {
+                                             SectionHeader(title = "Pending Evidence Reviews (${pendingEvidenceReviews.size})")
+                                         }
+                                         items(pendingEvidenceReviews, key = { "ev_${it.id}" }) { sub ->
+                                             Surface(
+                                                 shape = CardShape,
+                                                 color = MaterialTheme.colorScheme.surface,
+                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                                                 modifier = Modifier.fillMaxWidth()
+                                             ) {
+                                                 Column(
+                                                     modifier = Modifier.padding(14.dp),
+                                                     verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                 ) {
+                                                     Row(
+                                                         modifier = Modifier.fillMaxWidth(),
+                                                         horizontalArrangement = Arrangement.SpaceBetween,
+                                                         verticalAlignment = Alignment.CenterVertically
+                                                     ) {
+                                                         Text(
+                                                             text = "${sub.submitterName} · ${sub.challengeTitle}",
+                                                             style = MaterialTheme.typography.titleSmall,
+                                                             fontWeight = FontWeight.Bold,
+                                                             maxLines = 1,
+                                                             overflow = TextOverflow.Ellipsis,
+                                                             modifier = Modifier.weight(1f)
+                                                         )
+                                                         Spacer(Modifier.width(8.dp))
+                                                         StatBadgeChip(
+                                                             icon = Icons.Default.Verified,
+                                                             label = sub.verificationMode,
+                                                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                             contentColor = MaterialTheme.colorScheme.secondary
+                                                         )
+                                                     }
+                                                     Text(
+                                                         text = "+${sub.requestedDelta} ${sub.unit} (${sub.dateKey}) — ${sub.evidenceNote}",
+                                                         style = MaterialTheme.typography.bodySmall,
+                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                     )
+                                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                         OutlinedButton(
+                                                             onClick = { viewModel.reviewEvidenceSubmission(sub.id, false, "Please provide clearer proof.") },
+                                                             shape = ControlShape,
+                                                             modifier = Modifier
+                                                                 .weight(1f)
+                                                                 .height(48.dp)
+                                                                 .testTag("reject_evidence_${sub.id}")
+                                                         ) {
+                                                             Text("Reject", maxLines = 1, softWrap = false)
+                                                         }
+                                                         Button(
+                                                             onClick = { viewModel.reviewEvidenceSubmission(sub.id, true, "Verified") },
+                                                             shape = ControlShape,
+                                                             modifier = Modifier
+                                                                 .weight(1f)
+                                                                 .height(48.dp)
+                                                                 .testTag("approve_evidence_${sub.id}")
+                                                         ) {
+                                                             Text("Approve", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                         }
+                                                     }
+                                                 }
+                                             }
+                                         }
+                                     }
+
                                      if (officialList.isNotEmpty()) {
                                          item(key = "official_section_hdr") {
                                              SectionHeader(title = "Official (${officialList.size})")
@@ -429,6 +503,8 @@ fun ChallengesCommunityScreen(
                                                  challenge = ch,
                                                  currentProgress = mem?.currentProgress ?: 0L,
                                                  membershipStatus = mem?.status,
+                                                 lastReviewStatus = mem?.lastReviewStatus.orEmpty(),
+                                                 lastReviewNote = mem?.lastReviewNote.orEmpty(),
                                                  isJoined = isJoined,
                                                  canDelete = canDelete,
                                                  rulesExpanded = expandedRulesId == ch.id,
@@ -470,6 +546,8 @@ fun ChallengesCommunityScreen(
                                                  challenge = ch,
                                                  currentProgress = mem?.currentProgress ?: 0L,
                                                  membershipStatus = mem?.status,
+                                                 lastReviewStatus = mem?.lastReviewStatus.orEmpty(),
+                                                 lastReviewNote = mem?.lastReviewNote.orEmpty(),
                                                  isJoined = isJoined,
                                                  canDelete = canDelete,
                                                  rulesExpanded = expandedRulesId == ch.id,
@@ -1055,6 +1133,8 @@ fun ChallengesCommunityScreen(
                                     } else {
                                         items(sortedColleges, key = { it.id }) { col ->
                                             val isMember = data.profile?.verifiedCollegeId == col.id
+                                            val membershipReq = myCollegeMembershipRequests.firstOrNull { it.collegeId == col.id }
+                                            val isPendingMembership = membershipReq?.status == "PENDING"
                                             val displayCampusName = formatUniversityName(col.name)
                                             val orgReq = data.myOrganiserRequests.firstOrNull { it.collegeId == col.id }
                                             val isOrganiserOfCampus = col.organiserUids.contains(data.userId) || canCreateOfficial
@@ -1116,18 +1196,25 @@ fun ChallengesCommunityScreen(
                                                             ) {
                                                                 StatBadgeChip(
                                                                     icon = Icons.Default.CheckCircle,
-                                                                    label = "Joined",
+                                                                    label = "Verified",
                                                                     containerColor = BrandGreenSoft,
                                                                     contentColor = BrandGreen
                                                                 )
                                                                 TextButton(
                                                                     onClick = { viewModel.leaveVerifiedCollege() },
                                                                     shape = ControlShape,
-                                                                    modifier = Modifier.height(40.dp)
+                                                                    modifier = Modifier.height(48.dp)
                                                                 ) {
                                                                     Text("Leave", color = RedAlert, fontWeight = FontWeight.SemiBold)
                                                                 }
                                                             }
+                                                        } else if (isPendingMembership) {
+                                                            StatBadgeChip(
+                                                                icon = Icons.Default.Check,
+                                                                label = "Pending Verification",
+                                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                                contentColor = MaterialTheme.colorScheme.secondary
+                                                            )
                                                         } else {
                                                             val joinCampusInteraction = remember { MutableInteractionSource() }
                                                             Button(
@@ -1143,7 +1230,12 @@ fun ChallengesCommunityScreen(
                                                                     .pressScale(joinCampusInteraction)
                                                                     .testTag("join_campus_${col.id}")
                                                             ) {
-                                                                Text("Join", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                                                Text(
+                                                                    text = if (membershipReq?.status == "REJECTED") "Re-request" else "Request",
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    maxLines = 1,
+                                                                    softWrap = false
+                                                                )
                                                             }
                                                         }
                                                     }
@@ -1753,6 +1845,8 @@ private fun ChallengeCard(
     challenge: Challenge,
     currentProgress: Long,
     membershipStatus: String?,
+    lastReviewStatus: String = "",
+    lastReviewNote: String = "",
     isJoined: Boolean,
     canDelete: Boolean,
     rulesExpanded: Boolean,
@@ -1775,6 +1869,7 @@ private fun ChallengeCard(
     )
     val isPlatform = challenge.creatorRole == ChallengeCreatorRole.PLATFORM.name
     val isCompleted = membershipStatus == "COMPLETED"
+    val isPendingReview = membershipStatus == "PENDING_REVIEW"
     val badgeText = when {
         isPlatform -> "Official"
         challenge.officialCollege -> "Campus"
@@ -1790,7 +1885,7 @@ private fun ChallengeCard(
     var evidenceNote by remember { mutableStateOf("") }
     var confirmDeleteDialog by remember { mutableStateOf(false) }
     val verificationMode = VerificationMode.fromRaw(challenge.verificationMode)
-    val requiresPeerVerification = verificationMode == VerificationMode.FRIEND || verificationMode == VerificationMode.ORGANISER
+    val requiresReview = verificationMode != VerificationMode.SELF
     val requiresEvidence = verificationMode == VerificationMode.EVIDENCE
 
     Surface(
@@ -1950,26 +2045,40 @@ private fun ChallengeCard(
                             containerColor = BrandGreenSoft,
                             contentColor = BrandGreen
                         )
-                    } else if (requiresPeerVerification) {
+                    } else if (isPendingReview) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
                             shape = ControlShape,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "Pending verification (${verificationMode.name.lowercase().replaceFirstChar { it.uppercase() }} review required)",
+                                text = "Pending Review — awaiting ${verificationMode.name.lowercase().replaceFirstChar { it.uppercase() }} approval before progress & rewards count.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                             )
                         }
                     } else {
+                        if (lastReviewStatus == "REJECTED") {
+                            Surface(
+                                color = RedSoft,
+                                shape = ControlShape,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Previous submission rejected${if (lastReviewNote.isNotBlank()) ": $lastReviewNote" else "."}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RedAlert,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (!requiresEvidence) {
+                            if (!requiresReview) {
                                 val stepInteraction = remember { MutableInteractionSource() }
                                 OutlinedButton(
                                     onClick = { onLogProgress(step, "") },
@@ -1992,7 +2101,7 @@ private fun ChallengeCard(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    customDeltaStr = if (requiresEvidence) step.toString() else ""
+                                    customDeltaStr = if (requiresReview) step.toString() else ""
                                     evidenceNote = ""
                                     showCustomLogDialog = true
                                 },
@@ -2004,7 +2113,11 @@ private fun ChallengeCard(
                                     .testTag("custom_log_challenge_${challenge.id}")
                             ) {
                                 Text(
-                                    text = if (requiresEvidence) "Log with Evidence" else "Log Progress",
+                                    text = when {
+                                        requiresEvidence -> "Submit Evidence"
+                                        requiresReview -> "Submit for Review"
+                                        else -> "Log Progress"
+                                    },
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     softWrap = false
@@ -2115,10 +2228,14 @@ private fun ChallengeCard(
 
     if (showCustomLogDialog) {
         val parsedDelta = customDeltaStr.toLongOrNull() ?: 0L
-        val evidenceOk = !requiresEvidence || evidenceNote.trim().length >= 10
+        val evidenceOk = when {
+            requiresEvidence -> evidenceNote.trim().length >= 10
+            requiresReview -> evidenceNote.trim().length >= 3
+            else -> true
+        }
         AlertDialog(
             onDismissRequest = { showCustomLogDialog = false },
-            title = { Text("Log ${challenge.unit}") },
+            title = { Text(if (requiresReview) "Submit for Review" else "Log ${challenge.unit}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -2130,11 +2247,13 @@ private fun ChallengeCard(
                         shape = ControlShape,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (requiresEvidence) {
+                    if (requiresReview) {
                         OutlinedTextField(
                             value = evidenceNote,
                             onValueChange = { evidenceNote = it.take(300) },
-                            label = { Text("Evidence note (min 10 chars)") },
+                            label = {
+                                Text(if (requiresEvidence) "Evidence note (min 10 chars)" else "Verification note (min 3 chars)")
+                            },
                             placeholder = { Text("Describe what you completed") },
                             minLines = 2,
                             maxLines = 4,
