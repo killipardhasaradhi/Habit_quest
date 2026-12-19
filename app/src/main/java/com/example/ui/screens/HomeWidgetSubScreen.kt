@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.filled.Refresh
 import com.example.ui.icons.filled.Timer
 import com.example.ui.icons.filled.Widgets
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +51,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
@@ -88,6 +92,7 @@ fun HomeWidgetSubScreen(
     var displayPrefs by remember { mutableStateOf(WidgetSnapshotStore.loadDisplayPrefs(context)) }
     var placedCount by remember { mutableIntStateOf(HabitQuestWidgetProvider.installedWidgetCount(context)) }
     var showLauncherGuide by remember { mutableStateOf(false) }
+    var compactPreview by remember { mutableStateOf(false) }
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(Unit) {
@@ -116,8 +121,9 @@ fun HomeWidgetSubScreen(
     val snapshot = remember(data, displayPrefs, nowMillis) {
         WidgetSnapshotStore.buildSnapshot(data, nowMillis)
     }
-    val previewEntries = remember(snapshot, displayPrefs) {
-        WidgetSnapshotStore.sectionedEntries(snapshot, displayPrefs.showTasks)
+    val previewEntries = remember(snapshot, displayPrefs, compactPreview) {
+        val all = WidgetSnapshotStore.sectionedEntries(snapshot, displayPrefs.showTasks)
+        if (compactPreview) all.take(3) else all
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -155,17 +161,55 @@ fun HomeWidgetSubScreen(
                             text = if (placedCount > 0) "$placedCount active on home" else "Not placed yet",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
 
-                // Faithful OLED Widget Preview Surface
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = !compactPreview,
+                        onClick = { compactPreview = false },
+                        label = { Text("4×3 Full", maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                    FilterChip(
+                        selected = compactPreview,
+                        onClick = { compactPreview = true },
+                        label = { Text("3×2 Compact", maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
+
+                // Faithful OLED Widget Preview Surface with depth gradient matching widget_bg.xml
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF111216),
-                    border = BorderStroke(1.dp, Color(0xFF27272A)),
-                    modifier = Modifier.fillMaxWidth()
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, Color(0xFF2A2D36)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    Color(0xFF171A21),
+                                    Color(0xFF111318),
+                                    Color(0xFF0C0D11)
+                                )
+                            )
+                        )
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -189,7 +233,7 @@ fun HomeWidgetSubScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFFAFAFA)
                                 )
-                                if (snapshot.dateLabel.isNotBlank()) {
+                                if (snapshot.dateLabel.isNotBlank() && !compactPreview) {
                                     Text(
                                         text = snapshot.dateLabel,
                                         fontSize = 9.sp,
@@ -198,7 +242,7 @@ fun HomeWidgetSubScreen(
                                     )
                                 }
                             }
-                            if (displayPrefs.showXpBadge) {
+                            if (displayPrefs.showXpBadge && !compactPreview) {
                                 Surface(
                                     color = GoldSoft,
                                     shape = RoundedCornerShape(8.dp),
@@ -220,17 +264,17 @@ fun HomeWidgetSubScreen(
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0xFF1A1B20))
-                                    .border(1.dp, Color(0xFF27272A), RoundedCornerShape(8.dp)),
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF1A1C22))
+                                    .border(1.dp, Color(0xFF2D303A), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Timer,
                                     contentDescription = null,
                                     tint = BrandGreen,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }

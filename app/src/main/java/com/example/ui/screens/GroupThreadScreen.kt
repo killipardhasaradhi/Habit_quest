@@ -113,7 +113,7 @@ fun GroupThreadScreen(
     onBack: () -> Unit,
     onAddFriends: (List<Pair<String, String>>) -> Unit,
     onCreateChallenge: (title: String, description: String, targetValue: Long, unit: String) -> Unit,
-    onLogProgress: (challenge: GroupChallenge, delta: Long, markComplete: Boolean) -> Unit,
+    onLogProgress: (challenge: GroupChallenge, delta: Long) -> Unit,
     onDeleteChallenge: (challengeId: String) -> Unit,
     onLeaveGroup: () -> Unit = {},
     onDeleteGroup: () -> Unit = {},
@@ -432,7 +432,7 @@ fun GroupThreadScreen(
                         group = group,
                         currentUserId = currentUserId,
                         canDelete = isLeader,
-                        onLogProgress = { delta, markComplete -> onLogProgress(ch, delta, markComplete) },
+                        onLogProgress = { delta -> onLogProgress(ch, delta) },
                         onDelete = { onDeleteChallenge(ch.id) },
                         modifier = Modifier.animateItem()
                     )
@@ -615,7 +615,7 @@ private fun GroupChallengeBubble(
     group: StudyGroup,
     currentUserId: String,
     canDelete: Boolean,
-    onLogProgress: (delta: Long, markComplete: Boolean) -> Unit,
+    onLogProgress: (delta: Long) -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -798,14 +798,14 @@ private fun GroupChallengeBubble(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val stepInteraction = remember { MutableInteractionSource() }
                         OutlinedButton(
-                            onClick = { onLogProgress(step, false) },
+                            onClick = { onLogProgress(step) },
                             interactionSource = stepInteraction,
                             shape = ControlShape,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -825,29 +825,13 @@ private fun GroupChallengeBubble(
                                 showCustomLog = true
                             },
                             shape = ControlShape,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("log_custom_group_challenge_${challenge.id}")
                         ) {
                             Text("Log", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                        }
-                        val doneInteraction = remember { MutableInteractionSource() }
-                        Button(
-                            onClick = { onLogProgress(challenge.targetValue, true) },
-                            interactionSource = doneInteraction,
-                            shape = ControlShape,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier
-                                .weight(1.1f)
-                                .height(48.dp)
-                                .pressScale(doneInteraction)
-                                .testTag("complete_group_challenge_${challenge.id}")
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Done", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -872,7 +856,7 @@ private fun GroupChallengeBubble(
                                     onClick = {
                                         val amount = customDeltaStr.toLongOrNull() ?: 1L
                                         showCustomLog = false
-                                        onLogProgress(amount, false)
+                                        onLogProgress(amount)
                                     }
                                 ) {
                                     Text("Add")

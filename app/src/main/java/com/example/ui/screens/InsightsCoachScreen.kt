@@ -2,8 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -11,7 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -42,7 +39,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,18 +47,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.domain.model.CheckInStatus
 import com.example.domain.model.PlatformCatalogs
 import com.example.domain.model.UserProfile
-import com.example.engines.Engine2TrackingRepository
 import com.example.ui.HabitQuestDashboardData
 import com.example.ui.HabitQuestViewModel
 import com.example.ui.components.EmptyStateCard
@@ -85,16 +78,6 @@ fun InsightsCoachScreen(
     var subTab by remember { mutableIntStateOf(0) }
     var showScoringRulesInline by remember { mutableStateOf(false) }
 
-    val last7DaysStats = remember(data.checkIns, data.activeHabits) {
-        (6 downTo 0).map { offset ->
-            val dk = Engine2TrackingRepository.dateKeyDaysAgo(offset)
-            val completedCount = data.checkIns.count {
-                it.dateKey == dk && (it.status == CheckInStatus.COMPLETED.name || it.status == CheckInStatus.REST_DAY.name)
-            }
-            dk.takeLast(5) to completedCount
-        }
-    }
-
     Column(modifier = Modifier.fillMaxSize()) {
         SegmentedPillTabs(
             tabs = listOf("Overview", "Leaderboard", "Rewards"),
@@ -108,180 +91,7 @@ fun InsightsCoachScreen(
             label = "insightsTabAnim"
         ) { tab ->
             when (tab) {
-                0 -> {
-                    var animateBars by remember { mutableStateOf(false) }
-                    LaunchedEffect(Unit) { animateBars = true }
-                    val chartProgress by animateFloatAsState(
-                        targetValue = if (animateBars) 1f else 0f,
-                        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-                        label = "chartRise"
-                    )
-
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        item(key = "metric_tiles") {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                MetricTile(
-                                    label = "Today",
-                                    value = "${data.todayHabitCompletionPercent}%",
-                                    accent = BrandGreen,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                MetricTile(
-                                    label = "Best Streak",
-                                    value = "${data.bestStreakAcrossHabits}d",
-                                    accent = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                MetricTile(
-                                    label = "Tasks",
-                                    value = "${data.completedTaskCount}/${data.tasks.size}",
-                                    accent = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-
-                        item(key = "chart_card") {
-                            Surface(
-                                shape = CardShape,
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    val weekTotal = last7DaysStats.sumOf { it.second }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "7-Day Rhythm",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "$weekTotal",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                            fontWeight = FontWeight.Bold,
-                                            color = BrandGreen
-                                        )
-                                    }
-                                    val barColor = BrandGreen
-                                    val trackColor = MaterialTheme.colorScheme.surfaceVariant
-                                    val maxVal = (last7DaysStats.maxOfOrNull { it.second } ?: 1).coerceAtLeast(1)
-
-                                    Canvas(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(124.dp)
-                                    ) {
-                                        val count = last7DaysStats.size
-                                        val slotWidth = size.width / count
-                                        val barWidth = slotWidth * 0.44f
-                                        last7DaysStats.forEachIndexed { idx, (_, value) ->
-                                            val x = idx * slotWidth + (slotWidth - barWidth) / 2f
-                                            drawRoundRect(
-                                                color = trackColor,
-                                                topLeft = Offset(x, 0f),
-                                                size = Size(barWidth, size.height),
-                                                cornerRadius = CornerRadius(12f, 12f)
-                                            )
-                                            val h = ((value.toFloat() / maxVal.toFloat()) * size.height) * chartProgress
-                                            if (h > 0f) {
-                                                drawRoundRect(
-                                                    color = barColor,
-                                                    topLeft = Offset(x, size.height - h),
-                                                    size = Size(barWidth, h),
-                                                    cornerRadius = CornerRadius(12f, 12f)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        last7DaysStats.forEach { (label, valCount) ->
-                                            Text(
-                                                text = "$label\n$valCount",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                textAlign = TextAlign.Center,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (data.xpLedger.isNotEmpty()) {
-                            item(key = "insights_recent_xp_hdr") {
-                                SectionHeader(title = "Recent XP")
-                            }
-                            items(data.xpLedger.take(6), key = { "ins_xp_${it.id}" }) { entry ->
-                                Surface(
-                                    shape = CardShape,
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(14.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            Text(
-                                                text = entry.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val formattedSource = when (entry.sourceType.uppercase()) {
-                                                "CHECKIN" -> "Habit"
-                                                "TASK" -> "Task"
-                                                "CHALLENGE" -> "Challenge"
-                                                "STREAK" -> "Streak Bonus"
-                                                "QUEST" -> "Quest"
-                                                "REWARD_REDEEM" -> "Reward"
-                                                else -> entry.sourceType.lowercase().replaceFirstChar { it.uppercase() }
-                                            }
-                                            Text(
-                                                text = formattedSource,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Text(
-                                            text = "+${entry.xpDelta} XP",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.secondary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                0 -> InsightsOverviewContent(data = data)
 
                 1 -> {
                     LazyColumn(
@@ -302,9 +112,13 @@ fun InsightsCoachScreen(
                                 )
                                 IconButton(
                                     onClick = { showScoringRulesInline = !showScoringRulesInline },
-                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .semantics {
+                                            stateDescription = if (showScoringRulesInline) "Expanded" else "Collapsed"
+                                        }
                                 ) {
-                                    Icon(Icons.Default.Info, contentDescription = "Toggle scoring info")
+                                    Icon(Icons.Default.Info, contentDescription = "XP scoring rules")
                                 }
                             }
                         }
@@ -367,7 +181,11 @@ fun InsightsCoachScreen(
                                     shape = CardShape,
                                     color = if (isMe) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface,
                                     border = BorderStroke(1.dp, if (isMe) BrandGreen else MaterialTheme.colorScheme.outline),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics(mergeDescendants = true) {
+                                            contentDescription = "Rank ${index + 1}, ${if (isMe) "You, " else ""}${user.displayName}, Level ${user.level}, ${user.xp} XP"
+                                        }
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -591,6 +409,13 @@ fun InsightsCoachScreen(
                                             modifier = Modifier
                                                 .height(48.dp)
                                                 .pressScale(buyInteraction, enabled = coins >= item.coinCost)
+                                                .semantics {
+                                                    contentDescription = if (coins >= item.coinCost) {
+                                                        "Redeem ${item.title} for ${item.coinCost} coins"
+                                                    } else {
+                                                        "Need ${item.coinCost} coins to redeem ${item.title}"
+                                                    }
+                                                }
                                         ) {
                                             Text(
                                                 text = "${item.coinCost}",
@@ -672,7 +497,11 @@ private fun PodiumSlot(
 ) {
     val ringColor = if (rank == 1) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
     Column(
-        modifier = modifier.padding(horizontal = 4.dp),
+        modifier = modifier
+            .padding(horizontal = 4.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Rank $rank, ${if (isMe) "You, " else ""}${firstNameOnly(user.displayName)}, ${user.xp} XP"
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
@@ -710,41 +539,5 @@ private fun PodiumSlot(
             color = MaterialTheme.colorScheme.secondary,
             fontWeight = FontWeight.Bold
         )
-    }
-}
-
-@Composable
-private fun MetricTile(
-    label: String,
-    value: String,
-    accent: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = CardShape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.Bold,
-                color = accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }

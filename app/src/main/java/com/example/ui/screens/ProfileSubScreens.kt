@@ -1,11 +1,9 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,38 +19,29 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Add
 import com.example.ui.icons.filled.BugReport
 import com.example.ui.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import com.example.ui.icons.filled.DeleteForever
 import com.example.ui.icons.filled.DeleteOutline
-import com.example.ui.icons.filled.Download
 import com.example.ui.icons.filled.Flag
 import com.example.ui.icons.filled.NotificationsActive
-import com.example.ui.icons.filled.NotificationsOff
-import com.example.ui.icons.filled.Remove
 import com.example.ui.icons.filled.Security
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,7 +51,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.credentials.CredentialManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -73,8 +61,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +75,7 @@ import com.example.domain.model.PlatformCatalogs
 import com.example.domain.model.VisibilityScope
 import com.example.ui.HabitQuestDashboardData
 import com.example.ui.HabitQuestViewModel
+import com.example.ui.components.BatteryOptimizationBannerCard
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PermissionPromptBanner
 import com.example.ui.components.SectionHeader
@@ -95,10 +88,6 @@ import com.example.ui.theme.BrandGreen
 import com.example.ui.theme.BrandGreenSoft
 import com.example.ui.theme.CardShape
 import com.example.ui.theme.ControlShape
-import com.example.ui.theme.RedAlert
-import com.example.ui.theme.RedSoft
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import java.util.Locale
 
 @Composable
@@ -170,11 +159,16 @@ fun EditProfileSubScreen(
                             size = 84.dp,
                             showCameraBadge = true,
                             borderColor = BrandGreen,
-                            modifier = Modifier.clickable {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            }
+                            modifier = Modifier
+                                .semantics {
+                                    contentDescription = "Change profile photo"
+                                    role = Role.Button
+                                }
+                                .clickable {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }
                         )
                         if (isUploadingPhoto) {
                             CircularProgressIndicator(modifier = Modifier.size(34.dp))
@@ -226,23 +220,43 @@ fun EditProfileSubScreen(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        listOf("#22C55E", "#EAB308", "#F97316", "#3B82F6", "#16A34A").forEach { hex ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(
+                            "#22C55E" to "Green",
+                            "#EAB308" to "Gold",
+                            "#F97316" to "Orange",
+                            "#3B82F6" to "Blue",
+                            "#16A34A" to "Emerald"
+                        ).forEach { (hex, colorName) ->
+                            val isSelected = avatarColor.equals(hex, ignoreCase = true)
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(parseSafeColor(hex))
-                                    .border(
-                                        width = if (avatarColor.equals(hex, ignoreCase = true)) 2.dp else 1.dp,
-                                        color = MaterialTheme.colorScheme.outline,
-                                        shape = CircleShape
-                                    )
-                                    .clickable { avatarColor = hex },
+                                    .clickable { avatarColor = hex }
+                                    .semantics {
+                                        contentDescription = "Badge color $colorName"
+                                        selected = isSelected
+                                        role = Role.RadioButton
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (avatarColor.equals(hex, ignoreCase = true)) {
-                                    Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(parseSafeColor(hex))
+                                        .border(
+                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
                         }
@@ -329,13 +343,16 @@ fun EditProfileSubScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Visibility", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         VisibilityScope.entries.forEach { v ->
                             FilterChip(
                                 selected = visibility == v,
                                 onClick = { visibility = v },
                                 shape = ControlShape,
-                                label = { Text(v.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                                label = { Text(v.name.lowercase().replaceFirstChar { it.uppercase() }, maxLines = 1) }
                             )
                         }
                     }
@@ -389,9 +406,9 @@ fun NotificationsPrivacySubScreen(
     BackHandler(onBack = onBack)
     val settings = data.privateSettings
 
-    var aiEnabled by remember(settings?.aiRecommendationsEnabled) { mutableStateOf(settings?.aiRecommendationsEnabled ?: true) }
-    var aiShareHabits by remember(settings?.aiShareHabits) { mutableStateOf(settings?.aiShareHabits ?: true) }
-    var aiShareStats by remember(settings?.aiShareStats) { mutableStateOf(settings?.aiShareStats ?: true) }
+    var aiEnabled by remember(settings?.aiRecommendationsEnabled) { mutableStateOf(settings?.aiRecommendationsEnabled ?: false) }
+    var aiShareHabits by remember(settings?.aiShareHabits) { mutableStateOf(settings?.aiShareHabits ?: false) }
+    var aiShareStats by remember(settings?.aiShareStats) { mutableStateOf(settings?.aiShareStats ?: false) }
     var habitReminders by remember(settings?.habitRemindersEnabled) { mutableStateOf(settings?.habitRemindersEnabled ?: true) }
     var taskReminders by remember(settings?.taskRemindersEnabled) { mutableStateOf(settings?.taskRemindersEnabled ?: true) }
     var socialNotifs by remember(settings?.socialNotificationsEnabled) { mutableStateOf(settings?.socialNotificationsEnabled ?: true) }
@@ -479,6 +496,8 @@ fun NotificationsPrivacySubScreen(
                 }
             }
 
+            BatteryOptimizationBannerCard()
+
             Surface(
                 shape = CardShape,
                 color = MaterialTheme.colorScheme.surface,
@@ -490,6 +509,11 @@ fun NotificationsPrivacySubScreen(
                         Icon(Icons.Default.Security, contentDescription = null, tint = BrandGreen)
                         Text("Habit Coach", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
+                    Text(
+                        text = "Emails, college details, passwords, and login tokens are never sent to AI. Turning suggestions off stops all AI data sharing immediately.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     SettingSwitchRow("Enable Suggestions", aiEnabled) { aiEnabled = it }
                     SettingSwitchRow("Include Active Habits", aiShareHabits) { aiShareHabits = it }
                     SettingSwitchRow("Include Stats", aiShareStats) { aiShareStats = it }
@@ -499,10 +523,21 @@ fun NotificationsPrivacySubScreen(
             val saveInteraction = remember { MutableInteractionSource() }
             Button(
                 onClick = {
+                    val consentAccepted = if (aiEnabled) {
+                        settings?.aiConsentAccepted == true || aiEnabled
+                    } else {
+                        false
+                    }
                     viewModel.updatePrivateSettings(
-                        aiEnabled, aiShareHabits, aiShareStats,
-                        habitReminders, taskReminders, socialNotifs,
-                        quietStart, quietEnd
+                        aiEnabled = aiEnabled,
+                        aiShareHabits = aiShareHabits,
+                        aiShareStats = aiShareStats,
+                        habitReminders = habitReminders,
+                        taskReminders = taskReminders,
+                        socialNotifs = socialNotifs,
+                        quietStart = quietStart,
+                        quietEnd = quietEnd,
+                        aiConsentAccepted = consentAccepted
                     )
                     onBack()
                 },
@@ -833,330 +868,22 @@ fun ReportIssueSubScreen(
 }
 
 @Composable
-fun AccountDataSubScreen(
-    data: HabitQuestDashboardData,
-    viewModel: HabitQuestViewModel,
-    exportedJson: String?,
-    isDeletingAccount: Boolean = false,
-    onBack: () -> Unit
-) {
-    BackHandler(enabled = !isDeletingAccount, onBack = onBack)
-    val context = LocalContext.current
-    val credentialManager = remember { CredentialManager.create(context) }
-    val currentlyDeactivated = data.privateSettings?.deactivated == true
-    val accountEmail = remember { Firebase.auth.currentUser?.email.orEmpty() }
-    var showDeleteDialog by remember { mutableStateOf(false) }
-    var deleteConfirmText by remember { mutableStateOf("") }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        SubScreenTopBar(
-            title = "Export & Account",
-            onBack = { if (!isDeletingAccount) onBack() }
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Account Overview Card
-            Surface(
-                shape = CardShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.AccountCircle, contentDescription = null, tint = BrandGreen)
-                        Text("Account Overview", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                    if (accountEmail.isNotBlank()) {
-                        Text(
-                            text = accountEmail,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Text(
-                        text = "@${data.profile?.username ?: "student"} · Level ${data.profile?.level ?: 1} · ${data.profile?.xp ?: 0} XP",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "${data.habits.size} habits · ${data.tasks.size} tasks · ${data.checkIns.size} check-ins · ${data.reminderSchedules.size} reminders",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // JSON Export Card
-            Surface(
-                shape = CardShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("JSON Export", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    val exportInteraction = remember { MutableInteractionSource() }
-                    Button(
-                        enabled = !isDeletingAccount,
-                        onClick = {
-                            if (exportedJson != null) viewModel.dismissExportedJson() else viewModel.exportPersonalData()
-                        },
-                        interactionSource = exportInteraction,
-                        shape = ControlShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .pressScale(exportInteraction, enabled = !isDeletingAccount)
-                            .testTag("export_account_json_button")
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (exportedJson != null) "Hide Export" else "Generate Export", fontWeight = FontWeight.Bold)
-                    }
-
-                    AnimatedVisibility(visible = exportedJson != null) {
-                        if (exportedJson != null) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = ControlShape,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text("Summary", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        TextButton(
-                                            onClick = {
-                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(Intent.EXTRA_TEXT, exportedJson)
-                                                    putExtra(Intent.EXTRA_SUBJECT, "HabitQuest Data Export")
-                                                }
-                                                context.startActivity(Intent.createChooser(sendIntent, "Share HabitQuest Export"))
-                                            },
-                                            shape = ControlShape
-                                        ) {
-                                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Share")
-                                        }
-                                    }
-                                    Text(exportedJson, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Local Device Controls Card
-            Surface(
-                shape = CardShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Device & Reminders", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    OutlinedButton(
-                        enabled = !isDeletingAccount,
-                        onClick = { viewModel.clearLocalRemindersAndCache() },
-                        shape = ControlShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("clear_local_reminders_button")
-                    ) {
-                        Icon(Icons.Default.NotificationsOff, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Clear Scheduled Reminders", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            // Account Status Card
-            Surface(
-                shape = CardShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Account Status", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = if (currentlyDeactivated) "Paused" else "Active",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (currentlyDeactivated) MaterialTheme.colorScheme.secondary else BrandGreen
-                    )
-                    OutlinedButton(
-                        enabled = !isDeletingAccount,
-                        onClick = { viewModel.setDeactivated(!currentlyDeactivated) },
-                        shape = ControlShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("pause_reactivate_account_button")
-                    ) {
-                        Text(
-                            text = if (currentlyDeactivated) "Reactivate Account" else "Pause Account",
-                            color = if (currentlyDeactivated) BrandGreen else MaterialTheme.colorScheme.secondary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-
-            // Danger Zone: Permanent Delete Account Card
-            Surface(
-                shape = CardShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, RedAlert.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = RedAlert)
-                        Text(
-                            text = "Delete Account",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = RedAlert
-                        )
-                    }
-                    Text(
-                        text = "Deletes your account and all saved data.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    if (isDeletingAccount) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                strokeWidth = 2.5.dp,
-                                color = RedAlert
-                            )
-                            Text(
-                                text = "Erasing account and cloud data…",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = RedAlert
-                            )
-                        }
-                    }
-
-                    Button(
-                        enabled = !isDeletingAccount,
-                        onClick = {
-                            deleteConfirmText = ""
-                            showDeleteDialog = true
-                        },
-                        shape = ControlShape,
-                        border = BorderStroke(1.dp, RedAlert.copy(alpha = 0.65f)),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = RedSoft,
-                            contentColor = RedAlert
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("delete_account_button")
-                    ) {
-                        Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Delete Account Permanently", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
-
-    if (showDeleteDialog) {
-        val matchesDelete = deleteConfirmText.trim().equals("DELETE", ignoreCase = true)
-        AlertDialog(
-            onDismissRequest = {
-                if (!isDeletingAccount) showDeleteDialog = false
-            },
-            title = {
-                Text("Delete Account Permanently?", fontWeight = FontWeight.Bold, color = RedAlert)
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Confirm with Google to delete your account and all data.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = deleteConfirmText,
-                        onValueChange = { deleteConfirmText = it },
-                        label = { Text("Type DELETE to confirm") },
-                        singleLine = true,
-                        shape = ControlShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("delete_account_confirm_input")
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = matchesDelete && !isDeletingAccount,
-                    onClick = {
-                        showDeleteDialog = false
-                        viewModel.deleteAccountPermanently(context, credentialManager)
-                    },
-                    shape = ControlShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = RedAlert,
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.testTag("confirm_delete_account_button")
-                ) {
-                    Text("Delete Forever", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !isDeletingAccount,
-                    onClick = { showDeleteDialog = false }
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-}
-
-@Composable
 private fun SettingSwitchRow(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(ControlShape)
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1165,8 +892,10 @@ private fun SettingSwitchRow(
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }

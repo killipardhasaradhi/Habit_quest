@@ -12,7 +12,7 @@ enum class UserRole { STUDENT, ORGANISER, ADMIN;
     }
 }
 
-enum class VisibilityScope { PUBLIC, FRIENDS, PRIVATE;
+enum class VisibilityScope { PUBLIC, FRIENDS, GROUPS, COLLEGE, PRIVATE;
     companion object {
         fun fromRaw(raw: String?): VisibilityScope = entries.firstOrNull { it.name == raw } ?: PRIVATE
     }
@@ -88,8 +88,8 @@ data class UserProfile(
     val hostel: String = "",
     val academicYear: String = "",
     val goals: List<String> = emptyList(),
-    val profileVisibility: String = VisibilityScope.PUBLIC.name,
-    val leaderboardOptIn: Boolean = true,
+    val profileVisibility: String = VisibilityScope.PRIVATE.name,
+    val leaderboardOptIn: Boolean = false,
     val xp: Long = 0L,
     val level: Long = 1L,
     val coins: Long = 0L,
@@ -106,9 +106,10 @@ data class PrivateAccountSettings(
     @DocumentId val id: String = "",
     val userId: String = "",
     val email: String = "",
-    val aiRecommendationsEnabled: Boolean = true,
-    val aiShareHabits: Boolean = true,
-    val aiShareStats: Boolean = true,
+    val aiRecommendationsEnabled: Boolean = false,
+    val aiShareHabits: Boolean = false,
+    val aiShareStats: Boolean = false,
+    val aiConsentAccepted: Boolean = false,
     val habitRemindersEnabled: Boolean = true,
     val taskRemindersEnabled: Boolean = true,
     val socialNotificationsEnabled: Boolean = true,
@@ -116,6 +117,36 @@ data class PrivateAccountSettings(
     val quietHoursEnd: Long = 7L,
     val deactivated: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PrivateAcademicProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val collegeName: String = "",
+    val department: String = "",
+    val hostel: String = "",
+    val academicYear: String = "",
+    val goals: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LeaderboardEntry(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val username: String = "",
+    val avatarColorHex: String = "#0D9488",
+    val avatarIcon: String = "shield",
+    val xp: Long = 0L,
+    val level: Long = 1L,
+    val profileVisibility: String = VisibilityScope.PRIVATE.name,
+    val leaderboardOptIn: Boolean = false,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
@@ -271,6 +302,7 @@ data class ChallengeMembership(
     val status: String = "ACTIVE",
     val xpReward: Long = 100L,
     val lastContributedDateKey: String = "",
+    val evidenceNote: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

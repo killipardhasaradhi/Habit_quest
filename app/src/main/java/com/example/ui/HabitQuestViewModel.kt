@@ -10,6 +10,7 @@ import com.example.core.AccessibilityPrefs
 import com.example.core.AiUiState
 import com.example.core.CompletionChime
 import com.example.core.ConnectivityMonitor
+import com.example.core.DataExportFormatter
 import com.example.core.FocusTimerController
 import com.example.core.FocusTrack
 import com.example.core.ImageUtils
@@ -126,6 +127,55 @@ data class CelebrationEvent(
     val coinsDelta: Long = 0L
 )
 
+enum class OnboardingTimeWindow(
+    val label: String,
+    val detail: String,
+    val startMinute: Long,
+    val endMinute: Long,
+    val anytime: Boolean,
+    val reminderHour: Int,
+    val reminderMinute: Int
+) {
+    MORNING("Morning", "7:00 – 8:00 AM", 7 * 60L, 8 * 60L, false, 7, 0),
+    AFTERNOON("Afternoon", "2:00 – 3:00 PM", 14 * 60L, 15 * 60L, false, 14, 0),
+    EVENING("Evening", "7:00 – 8:00 PM", 19 * 60L, 20 * 60L, false, 19, 0),
+    ANYTIME("Anytime", "Flexible today", -1L, -1L, true, 9, 0)
+}
+
+data class OnboardingHabitTemplate(
+    val id: String,
+    val title: String,
+    val category: String,
+    val unit: String,
+    val targetValue: Long,
+    val colorHex: String
+) {
+    companion object {
+        fun starters(): List<OnboardingHabitTemplate> = listOf(
+            OnboardingHabitTemplate("study", "Focused Study", "Study", "check-in", 1L, "#22C55E"),
+            OnboardingHabitTemplate("move", "Workout or Walk", "Health", "check-in", 1L, "#38BDF8"),
+            OnboardingHabitTemplate("read", "Read 20 Pages", "Reading", "pages", 20L, "#F59E0B"),
+            OnboardingHabitTemplate("water", "Drink Water", "Wellness", "check-in", 1L, "#10B981"),
+            OnboardingHabitTemplate("plan", "Evening Plan", "Routine", "check-in", 1L, "#A855F7")
+        )
+    }
+}
+
+sealed class UndoTarget {
+    data class Task(val task: TaskItem) : UndoTarget()
+    data class Habit(
+        val habit: HabitItem,
+        val dateKey: String,
+        val previousCheckIn: HabitCheckIn?
+    ) : UndoTarget()
+}
+
+data class UndoBannerEvent(
+    val id: Long = System.currentTimeMillis(),
+    val message: String,
+    val target: UndoTarget
+)
+
 data class HabitQuestDashboardData(
     val userId: String,
     val isAdmin: Boolean,
@@ -237,6 +287,16 @@ class HabitQuestViewModel(
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private val _undoBannerEvent = MutableStateFlow<UndoBannerEvent?>(null)
+    val undoBannerEvent: StateFlow<UndoBannerEvent?> = _undoBannerEvent.asStateFlow()
+
+    val onboardingCompleted: StateFlow<Boolean> = prefsManager.onboardingCompleted
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = true
+        )
+
     private val _celebrationEvent = MutableStateFlow<CelebrationEvent?>(null)
     val celebrationEvent: StateFlow<CelebrationEvent?> = _celebrationEvent.asStateFlow()
 
@@ -274,6 +334,7 @@ class HabitQuestViewModel(
     val isDeletingAccount: StateFlow<Boolean> = _isDeletingAccount.asStateFlow()
 
     private val _todayDateKey = MutableStateFlow(Engine2TrackingRepository.todayDateKey())
+    private val _isTrustedAdmin = MutableStateFlow(false)
 
     private var aiCoachJob: Job? = null
 
@@ -365,11 +426,11 @@ class HabitQuestViewModel(
         trackingFlow,
         communityFlow,
         gamificationFlow,
-        _todayDateKey
-    ) { idGroup, trkGroup, comGroup, gamGroup, dateKey ->
-        val currentEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
-        val isAdminUser = idGroup.profile?.role == UserRole.ADMIN.name ||
-            currentEmail in Engine1IdentityRepository.ADMIN_EMAILS
+        combine(_todayDateKey, _isTrustedAdmin) { dateKey, trustedAdmin -> dateKey to trustedAdmin }
+    ) { idGroup, trkGroup, comGroup, gamGroup, metaPair ->
+        val dateKey = metaPair.first
+        val trustedAdmin = metaPair.second
+        val isAdminUser = trustedAdmin || idGroup.profile?.role == UserRole.ADMIN.name
 
         HabitQuestDashboardData(
             userId = currentUserId,
@@ -427,6 +488,7 @@ class HabitQuestViewModel(
             val user = auth.currentUser
             if (user != null && user.uid == currentUserId) {
                 engine1.ensureAccountInitialized(user)
+                _isTrustedAdmin.value = engine1.isTrustedAdmin(user)
             }
             withContext(Dispatchers.IO) {
                 ReminderEngine.ensureChannels(appContext)
@@ -471,7 +533,7 @@ class HabitQuestViewModel(
                         val latestData = currentData() ?: data
                         val latestTask = latestData.tasks.firstOrNull { it.id == entry.id }
                         if (stillPending && latestTask != null && !latestTask.completed) {
-                            toggleTaskCompleted(latestTask, true)
+                            toggleTaskCompleted(latestTask, true, emitUndo = false)
                         }
                         WidgetSnapshotStore.clearPendingCompletion(appContext, entry.id, entry.kind, todayKey)
                     } finally {
@@ -498,7 +560,12 @@ class HabitQuestViewModel(
                         if (stillPending && latestHabit != null && !latestDone) {
                             val curLogged = latestData.todayCheckInMap[entry.id]?.loggedValue ?: 0L
                             val targetVal = if (latestHabit.reduceGoal) curLogged else latestHabit.targetValue
-                            logHabitCheckIn(latestHabit, loggedValue = targetVal, confirmAtMostDone = true)
+                            logHabitCheckIn(
+                                latestHabit,
+                                loggedValue = targetVal,
+                                confirmAtMostDone = true,
+                                emitUndo = false
+                            )
                         }
                         WidgetSnapshotStore.clearPendingCompletion(appContext, entry.id, entry.kind, todayKey)
                     } finally {
@@ -531,6 +598,10 @@ class HabitQuestViewModel(
 
     fun clearSnackbar() {
         _snackbarMessage.value = null
+    }
+
+    fun clearUndoBanner() {
+        _undoBannerEvent.value = null
     }
 
     fun clearCelebration() {
@@ -662,10 +733,12 @@ class HabitQuestViewModel(
         loggedValue: Long,
         markRestDay: Boolean = false,
         editNote: String = "",
-        confirmAtMostDone: Boolean = false
+        confirmAtMostDone: Boolean = false,
+        emitUndo: Boolean = true
     ) {
         val data = currentData() ?: return
         val profile = data.profile ?: return
+        val previousCheckIn = data.todayCheckInMap[habit.id]
         viewModelScope.launch {
             val dateKey = data.todayDateKey
             val outcomeResult = engine2.recordCheckIn(
@@ -795,14 +868,66 @@ class HabitQuestViewModel(
                     xpDelta = totalXpAdded,
                     coinsDelta = totalCoinsAdded
                 )
+                if (emitUndo) {
+                    val xpSuffix = if (totalXpAdded > 0L) " (+${totalXpAdded} XP)" else ""
+                    _undoBannerEvent.value = UndoBannerEvent(
+                        message = "Done: ${habit.title}$xpSuffix",
+                        target = UndoTarget.Habit(habit, dateKey, previousCheckIn)
+                    )
+                }
             } else if (outcome.status == CheckInStatus.MISSED && habit.reduceGoal) {
                 _snackbarMessage.value = "Exceeded limit: $loggedValue / ${habit.targetValue} ${habit.unit}"
             } else if (outcome.status == CheckInStatus.PARTIAL) {
-                val suffix = if (habit.reduceGoal) " max" else ""
-                _snackbarMessage.value = "Logged $loggedValue / ${habit.targetValue}$suffix ${habit.unit}"
+                if (emitUndo) {
+                    val suffix = if (habit.reduceGoal) " max" else ""
+                    _undoBannerEvent.value = UndoBannerEvent(
+                        message = "Logged $loggedValue / ${habit.targetValue}$suffix ${habit.unit}",
+                        target = UndoTarget.Habit(habit, dateKey, previousCheckIn)
+                    )
+                } else {
+                    val suffix = if (habit.reduceGoal) " max" else ""
+                    _snackbarMessage.value = "Logged $loggedValue / ${habit.targetValue}$suffix ${habit.unit}"
+                }
+            } else if (emitUndo && outcome.status == CheckInStatus.COMPLETED) {
+                val msg = if (notes.isEmpty()) "Completed: ${habit.title}" else "Completed (${notes.joinToString(" · ")})"
+                _undoBannerEvent.value = UndoBannerEvent(
+                    message = msg,
+                    target = UndoTarget.Habit(habit, dateKey, previousCheckIn)
+                )
             } else {
                 val statusLabel = if (outcome.status == CheckInStatus.COMPLETED) "Completed" else "Progress saved"
                 _snackbarMessage.value = if (notes.isEmpty()) "$statusLabel: ${habit.title}" else "$statusLabel (${notes.joinToString(" · ")})"
+            }
+        }
+    }
+
+    fun performUndo(event: UndoBannerEvent) {
+        _celebrationEvent.value = null
+        _undoBannerEvent.value = null
+        val data = currentData()
+        viewModelScope.launch {
+            when (val target = event.target) {
+                is UndoTarget.Task -> {
+                    engine2.toggleTaskCompleted(target.task, false)
+                        .onSuccess {
+                            _snackbarMessage.value = "Undone: \"${target.task.title}\""
+                        }
+                        .onFailure {
+                            _snackbarMessage.value = it.localizedMessage ?: "Could not undo task."
+                        }
+                }
+                is UndoTarget.Habit -> {
+                    engine2.undoHabitCheckIn(
+                        habit = target.habit,
+                        dateKey = target.dateKey,
+                        previousCheckIn = target.previousCheckIn,
+                        allCheckIns = data?.checkIns.orEmpty()
+                    ).onSuccess {
+                        _snackbarMessage.value = "Undone: \"${target.habit.title}\""
+                    }.onFailure {
+                        _snackbarMessage.value = it.localizedMessage ?: "Could not undo check-in."
+                    }
+                }
             }
         }
     }
@@ -875,7 +1000,7 @@ class HabitQuestViewModel(
         }
     }
 
-    fun toggleTaskCompleted(task: TaskItem, completed: Boolean) {
+    fun toggleTaskCompleted(task: TaskItem, completed: Boolean, emitUndo: Boolean = true) {
         val data = currentData() ?: return
         val profile = data.profile
         viewModelScope.launch {
@@ -891,6 +1016,7 @@ class HabitQuestViewModel(
                 }
             }
             if (completed && profile != null) {
+                var xpSuffix = ""
                 engine4.awardXpOnce(
                     currentProfile = profile,
                     sourceType = XpSourceType.TASK,
@@ -901,16 +1027,30 @@ class HabitQuestViewModel(
                     todayEarnedXp = data.todayEarnedXp
                 ).onSuccess { res ->
                     if (res.awarded) {
+                        xpSuffix = " (+${res.xpAdded} XP)"
                         _celebrationEvent.value = CelebrationEvent(
                             title = "Task Checked Off",
                             subtitle = task.title,
                             xpDelta = res.xpAdded,
                             coinsDelta = res.coinsAdded
                         )
-                    } else {
+                    } else if (!emitUndo) {
                         _snackbarMessage.value = "Task completed."
                     }
                 }
+                if (emitUndo) {
+                    _undoBannerEvent.value = UndoBannerEvent(
+                        message = "Done: ${task.title}$xpSuffix",
+                        target = UndoTarget.Task(task)
+                    )
+                } else if (xpSuffix.isEmpty()) {
+                    _snackbarMessage.value = "Task completed."
+                }
+            } else if (completed && emitUndo) {
+                _undoBannerEvent.value = UndoBannerEvent(
+                    message = "Done: ${task.title}",
+                    target = UndoTarget.Task(task)
+                )
             } else {
                 _snackbarMessage.value = if (completed) "Task completed." else "Task reopened."
             }
@@ -1119,6 +1259,76 @@ class HabitQuestViewModel(
         )
     }
 
+    fun completeOnboarding(
+        selectedTemplates: List<OnboardingHabitTemplate>,
+        window: OnboardingTimeWindow,
+        enableReminders: Boolean
+    ) {
+        val chosen = selectedTemplates.take(3)
+        viewModelScope.launch {
+            if (chosen.isEmpty()) {
+                prefsManager.setOnboardingCompleted(true)
+                return@launch
+            }
+            var createdCount = 0
+            chosen.forEachIndexed { idx, template ->
+                val isMeasurable = template.targetValue > 1L
+                val habitType = if (isMeasurable) HabitType.MEASURABLE else HabitType.YES_NO
+                val res = engine2.createHabit(
+                    title = template.title,
+                    description = "",
+                    category = template.category,
+                    scheduleType = ScheduleType.DAILY,
+                    scheduledDays = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
+                    weeklyTargetCount = 7L,
+                    targetValue = template.targetValue,
+                    minCompletionValue = if (isMeasurable) (template.targetValue / 2L).coerceAtLeast(1L) else 1L,
+                    unit = template.unit,
+                    reduceGoal = false,
+                    difficulty = HabitDifficulty.MEDIUM,
+                    priority = PriorityLevel.MEDIUM,
+                    visibility = VisibilityScope.PRIVATE,
+                    startMinuteOfDay = window.startMinute,
+                    endMinuteOfDay = window.endMinute,
+                    habitType = habitType,
+                    anytimeToday = window.anytime,
+                    colorHex = template.colorHex,
+                    promptQuestion = ""
+                )
+                res.onSuccess { habitId ->
+                    createdCount++
+                    if (!window.anytime && enableReminders) {
+                        val reminderMinute = (window.reminderMinute + idx * 5).coerceIn(0, 59)
+                        val schedule = ReminderSchedule(
+                            itemId = habitId,
+                            kind = ReminderKind.HABIT,
+                            title = template.title,
+                            subtitle = template.category,
+                            hour = window.reminderHour,
+                            minute = reminderMinute,
+                            enabled = true,
+                            daysOfWeek = ReminderSchedule.ALL_DAYS
+                        )
+                        prefsManager.upsertReminderSchedule(schedule)
+                        ReminderEngine.scheduleReminder(appContext, schedule)
+                    }
+                }
+            }
+            if (createdCount > 0) {
+                prefsManager.setOnboardingCompleted(true)
+                _snackbarMessage.value = "$createdCount starter habit${if (createdCount == 1) "" else "s"} added."
+            } else {
+                _snackbarMessage.value = "Could not add starter habits. Try again."
+            }
+        }
+    }
+
+    fun skipOnboarding() {
+        viewModelScope.launch {
+            prefsManager.setOnboardingCompleted(true)
+        }
+    }
+
     fun toggleHabitPaused(habit: HabitItem) {
         viewModelScope.launch {
             val next = !habit.paused
@@ -1269,13 +1479,13 @@ class HabitQuestViewModel(
     fun logChallengeProgress(
         challenge: Challenge,
         delta: Long,
-        markComplete: Boolean = false
+        evidenceNote: String = ""
     ) {
         val data = currentData() ?: return
         val membership = data.challengeMemberships.firstOrNull { it.challengeId == challenge.id } ?: return
         val profile = data.profile ?: return
         viewModelScope.launch {
-            engine3.logChallengeProgress(challenge, membership, delta, markComplete)
+            engine3.logChallengeProgress(challenge, membership, delta, evidenceNote)
                 .onSuccess { completedMem ->
                     if (completedMem != null) {
                         engine4.awardXpOnce(
@@ -1474,12 +1684,11 @@ class HabitQuestViewModel(
     fun logGroupChallengeProgress(
         groupId: String,
         challenge: GroupChallenge,
-        delta: Long,
-        markComplete: Boolean = false
+        delta: Long
     ) {
         val myName = currentData()?.profile?.displayName?.ifBlank { "Member" } ?: "Member"
         viewModelScope.launch {
-            engine3.logGroupChallengeProgress(groupId, challenge, myName, delta, markComplete)
+            engine3.logGroupChallengeProgress(groupId, challenge, myName, delta)
                 .onSuccess { justFinished ->
                     _snackbarMessage.value = if (justFinished) {
                         "Completed \"${challenge.title}\" in group!"
@@ -1728,7 +1937,8 @@ class HabitQuestViewModel(
         taskReminders: Boolean,
         socialNotifs: Boolean,
         quietStart: Long,
-        quietEnd: Long
+        quietEnd: Long,
+        aiConsentAccepted: Boolean? = null
     ) {
         viewModelScope.launch {
             engine1.updatePrivateSettings(
@@ -1739,7 +1949,8 @@ class HabitQuestViewModel(
                 taskReminders = taskReminders,
                 socialNotifs = socialNotifs,
                 quietStart = quietStart,
-                quietEnd = quietEnd
+                quietEnd = quietEnd,
+                aiConsentAccepted = aiConsentAccepted
             ).onSuccess {
                 prefsManager.saveReminderConfigSnapshot(
                     ReminderRuntimeConfig(
@@ -1754,6 +1965,21 @@ class HabitQuestViewModel(
                 _snackbarMessage.value = it.localizedMessage ?: "Failed to save preferences."
             }
         }
+    }
+
+    fun acceptAiCoachConsent(shareHabits: Boolean, shareStats: Boolean) {
+        val existing = currentData()?.privateSettings
+        updatePrivateSettings(
+            aiEnabled = true,
+            aiShareHabits = shareHabits,
+            aiShareStats = shareStats,
+            habitReminders = existing?.habitRemindersEnabled ?: true,
+            taskReminders = existing?.taskRemindersEnabled ?: true,
+            socialNotifs = existing?.socialNotificationsEnabled ?: true,
+            quietStart = existing?.quietHoursStart ?: 23L,
+            quietEnd = existing?.quietHoursEnd ?: 7L,
+            aiConsentAccepted = true
+        )
     }
 
     fun setDeactivated(deactivated: Boolean) {
@@ -1908,16 +2134,40 @@ class HabitQuestViewModel(
         super.onCleared()
     }
 
+    fun buildFullBackupJsonSnapshot(): String {
+        val data = currentData()
+        return DataExportFormatter.buildFullBackupJson(
+            userId = data?.userId ?: currentUserId,
+            profile = data?.profile,
+            habits = data?.habits.orEmpty(),
+            tasks = data?.tasks.orEmpty(),
+            checkIns = data?.checkIns.orEmpty(),
+            reminders = data?.reminderSchedules.orEmpty()
+        )
+    }
+
+    fun buildCheckInsCsvExport(): String {
+        val data = currentData()
+        return DataExportFormatter.buildCheckInsCsv(
+            habits = data?.habits.orEmpty(),
+            checkIns = data?.checkIns.orEmpty()
+        )
+    }
+
     fun exportPersonalData() {
         val data = currentData() ?: return
         viewModelScope.launch {
-            engine1.exportPersonalDataJson(
-                profile = data.profile,
-                taskCount = data.tasks.size,
-                habitCount = data.habits.size,
-                checkInCount = data.checkIns.size
-            ).onSuccess { _exportedJson.value = it }
-                .onFailure { _snackbarMessage.value = it.localizedMessage ?: "Export failed." }
+            val payload = withContext(Dispatchers.Default) {
+                DataExportFormatter.buildFullBackupJson(
+                    userId = data.userId,
+                    profile = data.profile,
+                    habits = data.habits,
+                    tasks = data.tasks,
+                    checkIns = data.checkIns,
+                    reminders = data.reminderSchedules
+                )
+            }
+            _exportedJson.value = payload
         }
     }
 

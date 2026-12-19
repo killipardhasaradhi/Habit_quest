@@ -261,8 +261,8 @@ fun ChallengesCommunityScreen(
                         onCreateChallenge = { title, desc, target, unit ->
                             viewModel.createGroupChallenge(liveGroup, title, desc, target, unit)
                         },
-                        onLogProgress = { ch, delta, markComplete ->
-                            viewModel.logGroupChallengeProgress(liveGroup.id, ch, delta, markComplete)
+                        onLogProgress = { ch, delta ->
+                            viewModel.logGroupChallengeProgress(liveGroup.id, ch, delta)
                         },
                         onDeleteChallenge = { challengeId ->
                             viewModel.deleteGroupChallenge(liveGroup, challengeId)
@@ -437,8 +437,8 @@ fun ChallengesCommunityScreen(
                                                      expandedRulesId = if (expandedRulesId == ch.id) null else ch.id
                                                  },
                                                  onJoin = { viewModel.joinChallenge(ch) },
-                                                 onLogProgress = { delta, markDone ->
-                                                     viewModel.logChallengeProgress(ch, delta, markDone)
+                                                 onLogProgress = { delta, evidenceNote ->
+                                                     viewModel.logChallengeProgress(ch, delta, evidenceNote)
                                                  },
                                                  onLeave = { viewModel.leaveChallenge(ch) },
                                                  onDelete = { viewModel.deleteChallenge(ch) },
@@ -478,8 +478,8 @@ fun ChallengesCommunityScreen(
                                                      expandedRulesId = if (expandedRulesId == ch.id) null else ch.id
                                                  },
                                                  onJoin = { viewModel.joinChallenge(ch) },
-                                                 onLogProgress = { delta, markDone ->
-                                                     viewModel.logChallengeProgress(ch, delta, markDone)
+                                                 onLogProgress = { delta, evidenceNote ->
+                                                     viewModel.logChallengeProgress(ch, delta, evidenceNote)
                                                  },
                                                  onLeave = { viewModel.leaveChallenge(ch) },
                                                  onDelete = { viewModel.deleteChallenge(ch) },
@@ -1759,7 +1759,7 @@ private fun ChallengeCard(
     reportExpanded: Boolean,
     onToggleRules: () -> Unit,
     onJoin: () -> Unit,
-    onLogProgress: (delta: Long, markComplete: Boolean) -> Unit,
+    onLogProgress: (delta: Long, evidenceNote: String) -> Unit,
     onLeave: () -> Unit,
     onDelete: () -> Unit,
     onCopyInviteCode: (String) -> Unit,
@@ -1787,7 +1787,11 @@ private fun ChallengeCard(
     }
     var showCustomLogDialog by remember { mutableStateOf(false) }
     var customDeltaStr by remember { mutableStateOf("") }
+    var evidenceNote by remember { mutableStateOf("") }
     var confirmDeleteDialog by remember { mutableStateOf(false) }
+    val verificationMode = VerificationMode.fromRaw(challenge.verificationMode)
+    val requiresPeerVerification = verificationMode == VerificationMode.FRIEND || verificationMode == VerificationMode.ORGANISER
+    val requiresEvidence = verificationMode == VerificationMode.EVIDENCE
 
     Surface(
         modifier = modifier
@@ -1946,59 +1950,65 @@ private fun ChallengeCard(
                             containerColor = BrandGreenSoft,
                             contentColor = BrandGreen
                         )
+                    } else if (requiresPeerVerification) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = ControlShape,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Pending verification (${verificationMode.name.lowercase().replaceFirstChar { it.uppercase() }} review required)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
                     } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val stepInteraction = remember { MutableInteractionSource() }
-                            OutlinedButton(
-                                onClick = { onLogProgress(step, false) },
-                                interactionSource = stepInteraction,
-                                shape = ControlShape,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .pressScale(stepInteraction)
-                                    .testTag("step_challenge_${challenge.id}")
-                            ) {
-                                Text(
-                                    text = "+$step",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                            if (!requiresEvidence) {
+                                val stepInteraction = remember { MutableInteractionSource() }
+                                OutlinedButton(
+                                    onClick = { onLogProgress(step, "") },
+                                    interactionSource = stepInteraction,
+                                    shape = ControlShape,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .pressScale(stepInteraction)
+                                        .testTag("step_challenge_${challenge.id}")
+                                ) {
+                                    Text(
+                                        text = "+$step",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                             OutlinedButton(
                                 onClick = {
-                                    customDeltaStr = ""
+                                    customDeltaStr = if (requiresEvidence) step.toString() else ""
+                                    evidenceNote = ""
                                     showCustomLogDialog = true
                                 },
                                 shape = ControlShape,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
                                     .testTag("custom_log_challenge_${challenge.id}")
                             ) {
-                                Text("Log", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                            }
-                            val doneInteraction = remember { MutableInteractionSource() }
-                            Button(
-                                onClick = { onLogProgress(challenge.targetValue, true) },
-                                interactionSource = doneInteraction,
-                                shape = ControlShape,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier
-                                    .weight(1.1f)
-                                    .height(48.dp)
-                                    .pressScale(doneInteraction)
-                                    .testTag("complete_challenge_${challenge.id}")
-                            ) {
-                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Done", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                Text(
+                                    text = if (requiresEvidence) "Log with Evidence" else "Log Progress",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -2026,14 +2036,15 @@ private fun ChallengeCard(
                             onClick = { onCopyInviteCode(challenge.inviteCode) },
                             shape = ControlShape,
                             color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy invite code", modifier = Modifier.size(12.dp))
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy invite code ${challenge.inviteCode}", modifier = Modifier.size(12.dp))
                                 Text(
                                     text = challenge.inviteCode,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -2103,30 +2114,49 @@ private fun ChallengeCard(
     }
 
     if (showCustomLogDialog) {
+        val parsedDelta = customDeltaStr.toLongOrNull() ?: 0L
+        val evidenceOk = !requiresEvidence || evidenceNote.trim().length >= 10
         AlertDialog(
             onDismissRequest = { showCustomLogDialog = false },
             title = { Text("Log ${challenge.unit}") },
             text = {
-                OutlinedTextField(
-                    value = customDeltaStr,
-                    onValueChange = { customDeltaStr = it.filter { ch -> ch.isDigit() }.take(5) },
-                    label = { Text("Add ${challenge.unit} (now $currentProgress / ${challenge.targetValue})") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    shape = ControlShape,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = customDeltaStr,
+                        onValueChange = { customDeltaStr = it.filter { ch -> ch.isDigit() }.take(5) },
+                        label = { Text("Add ${challenge.unit} (now $currentProgress / ${challenge.targetValue})") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = ControlShape,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (requiresEvidence) {
+                        OutlinedTextField(
+                            value = evidenceNote,
+                            onValueChange = { evidenceNote = it.take(300) },
+                            label = { Text("Evidence note (min 10 chars)") },
+                            placeholder = { Text("Describe what you completed") },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = ControlShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("challenge_evidence_input_${challenge.id}")
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
-                    enabled = (customDeltaStr.toLongOrNull() ?: 0L) > 0L,
+                    enabled = parsedDelta > 0L && evidenceOk,
                     onClick = {
                         val delta = customDeltaStr.toLongOrNull() ?: 1L
+                        val note = evidenceNote.trim()
                         showCustomLogDialog = false
-                        onLogProgress(delta, false)
+                        onLogProgress(delta, note)
                     }
                 ) {
-                    Text("Add")
+                    Text("Submit")
                 }
             },
             dismissButton = {

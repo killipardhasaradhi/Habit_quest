@@ -12,10 +12,17 @@ import com.example.domain.model.HabitCheckIn
 import com.example.domain.model.HabitItem
 import com.example.domain.model.HabitType
 import com.example.domain.model.PlatformCatalogs
+import com.example.domain.model.PrivateAccountSettings
 import com.example.domain.model.ScheduleType
 import com.example.domain.model.TaskItem
-import com.example.engines.Engine1IdentityRepository
+import com.example.domain.model.UserProfile
+import com.example.domain.model.VisibilityScope
+import com.example.engines.AiCoachRepository
 import com.example.engines.Engine2TrackingRepository
+import com.example.ui.OnboardingHabitTemplate
+import com.example.ui.OnboardingTimeWindow
+import com.example.ui.UndoBannerEvent
+import com.example.ui.UndoTarget
 import com.example.ui.screens.formatCountdownSeconds
 import com.example.widget.WidgetBadgeTone
 import com.example.widget.WidgetItemSummary
@@ -151,8 +158,112 @@ class EnginesUnitTest {
     }
 
     @Test
-    fun `designated admin emails include pardhukilli273@gmail_com`() {
-        assertTrue(Engine1IdentityRepository.ADMIN_EMAILS.contains("pardhukilli273@gmail.com"))
+    fun `new accounts default to private visibility and disabled AI data sharing`() {
+        val profile = UserProfile(userId = "u_new", displayName = "New Student", username = "new_student")
+        assertEquals(VisibilityScope.PRIVATE.name, profile.profileVisibility)
+        assertFalse(profile.leaderboardOptIn)
+
+        val settings = PrivateAccountSettings(userId = "u_new")
+        assertFalse(settings.aiRecommendationsEnabled)
+        assertFalse(settings.aiConsentAccepted)
+        assertFalse(settings.aiShareHabits)
+        assertFalse(settings.aiShareStats)
+
+        assertEquals(VisibilityScope.PUBLIC, VisibilityScope.fromRaw("PUBLIC"))
+        assertEquals(VisibilityScope.FRIENDS, VisibilityScope.fromRaw("FRIENDS"))
+        assertEquals(VisibilityScope.GROUPS, VisibilityScope.fromRaw("GROUPS"))
+        assertEquals(VisibilityScope.COLLEGE, VisibilityScope.fromRaw("COLLEGE"))
+        assertEquals(VisibilityScope.PRIVATE, VisibilityScope.fromRaw("PRIVATE"))
+        assertEquals(VisibilityScope.PRIVATE, VisibilityScope.fromRaw("UNKNOWN_SCOPE"))
+    }
+
+    @Test
+    fun `AI coach prompt enforces consent gate, sharing toggles, and secret redaction`() {
+        val profile = UserProfile(
+            userId = "u_ai",
+            displayName = "Alice",
+            username = "alice_ai",
+            goals = listOf("Ace Calculus"),
+            level = 4L
+        )
+        val habit = HabitItem(
+            id = "h_secret",
+            title = "Practice Discrete Math",
+            targetValue = 30L,
+            unit = "minutes",
+            currentStreak = 5L
+        )
+
+        // Fails closed when settings missing, AI disabled, or informed consent not accepted
+        assertNull(AiCoachRepository.buildSanitizedPrompt(profile, null, listOf(habit), 80, "Exams"))
+        assertNull(
+            AiCoachRepository.buildSanitizedPrompt(
+                profile,
+                PrivateAccountSettings(userId = "u_ai", aiRecommendationsEnabled = true, aiConsentAccepted = false),
+                listOf(habit),
+                80,
+                "Exams"
+            )
+        )
+        assertNull(
+            AiCoachRepository.buildSanitizedPrompt(
+                profile,
+                PrivateAccountSettings(userId = "u_ai", aiRecommendationsEnabled = false, aiConsentAccepted = true),
+                listOf(habit),
+                80,
+                "Exams"
+            )
+        )
+
+        // Omits goals, habit titles, and stats when sharing toggles are disabled
+        val minimalPrompt = AiCoachRepository.buildSanitizedPrompt(
+            profile,
+            PrivateAccountSettings(
+                userId = "u_ai",
+                aiRecommendationsEnabled = true,
+                aiConsentAccepted = true,
+                aiShareHabits = false,
+                aiShareStats = false
+            ),
+            listOf(habit),
+            80,
+            "Study plan for alice@college.edu Bearer tok_abc123 password=hunter2"
+        )
+        assertTrue(minimalPrompt != null)
+        assertFalse(minimalPrompt!!.contains("Practice Discrete Math"))
+        assertFalse(minimalPrompt.contains("Ace Calculus"))
+        assertFalse(minimalPrompt.contains("Completion rate: 80%"))
+        assertFalse(minimalPrompt.contains("alice@college.edu"))
+        assertFalse(minimalPrompt.contains("tok_abc123"))
+        assertFalse(minimalPrompt.contains("hunter2"))
+        assertTrue(minimalPrompt.contains("[redacted-email]"))
+        assertTrue(minimalPrompt.contains("[redacted-secret]"))
+
+        // Includes habit titles/goals and stats only when explicitly opted in
+        val fullPrompt = AiCoachRepository.buildSanitizedPrompt(
+            profile,
+            PrivateAccountSettings(
+                userId = "u_ai",
+                aiRecommendationsEnabled = true,
+                aiConsentAccepted = true,
+                aiShareHabits = true,
+                aiShareStats = true
+            ),
+            listOf(habit),
+            80,
+            "Exam prep"
+        )
+        assertTrue(fullPrompt != null)
+        assertTrue(fullPrompt!!.contains("Practice Discrete Math"))
+        assertTrue(fullPrompt.contains("Ace Calculus"))
+        assertTrue(fullPrompt.contains("Completion rate: 80%"))
+        assertTrue(fullPrompt.contains("Level: 4"))
+
+        // Redacts API-key-like and JWT-like tokens
+        val sanitized = AiCoachRepository.sanitizeFocusInput("Check AIzaSyFakeKeyValue1234567890123 and eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ")
+        assertFalse(sanitized.contains("AIzaSy"))
+        assertFalse(sanitized.contains("eyJhbGciOiJIUzI1NiJ9"))
+        assertTrue(sanitized.contains("[redacted-secret]"))
     }
 
     @Test
@@ -625,5 +736,240 @@ class EnginesUnitTest {
                 assertTrue("${track.name} peak $maxAbs too loud/clipping", maxAbs <= 22000)
             }
         }
+    }
+
+    @Test
+    fun `onboarding starter templates and time windows provide valid defaults`() {
+        val starters = OnboardingHabitTemplate.starters()
+        assertEquals(5, starters.size)
+        assertEquals(starters.size, starters.map { it.id }.distinct().size)
+        starters.forEach { t ->
+            assertTrue(t.title.isNotBlank())
+            assertTrue(t.unit.isNotBlank())
+            assertTrue(t.targetValue >= 1L)
+        }
+
+        OnboardingTimeWindow.entries.forEach { w ->
+            if (w.anytime) {
+                assertEquals(-1L, w.startMinute)
+                assertEquals(-1L, w.endMinute)
+            } else {
+                assertTrue(w.startMinute in 0L..1425L)
+                assertTrue(w.endMinute > w.startMinute)
+                assertTrue(w.reminderHour in 0..23)
+                assertTrue(w.reminderMinute in 0..59)
+            }
+        }
+    }
+
+    @Test
+    fun `undoing today completion restores streak to previous day count`() {
+        val habit = HabitItem(
+            id = "h_undo",
+            title = "Morning Walk",
+            scheduleType = ScheduleType.DAILY.name,
+            targetValue = 1L,
+            minCompletionValue = 1L,
+            unit = "check-in",
+            bestStreak = 3L
+        )
+        val today = Engine2TrackingRepository.dateKeyDaysAgo(0)
+        val yesterday = Engine2TrackingRepository.dateKeyDaysAgo(1)
+        val twoDaysAgo = Engine2TrackingRepository.dateKeyDaysAgo(2)
+
+        val checkInsWithToday = mutableMapOf(
+            today to HabitCheckIn(habitId = habit.id, dateKey = today, status = CheckInStatus.COMPLETED.name, loggedValue = 1L),
+            yesterday to HabitCheckIn(habitId = habit.id, dateKey = yesterday, status = CheckInStatus.COMPLETED.name, loggedValue = 1L),
+            twoDaysAgo to HabitCheckIn(habitId = habit.id, dateKey = twoDaysAgo, status = CheckInStatus.COMPLETED.name, loggedValue = 1L)
+        )
+        val (streakDone, bestDone) = Engine2TrackingRepository.computeStreak(habit, checkInsWithToday)
+        assertEquals(3L, streakDone)
+        assertEquals(3L, bestDone)
+
+        val undoEvent = UndoBannerEvent(
+            message = "Done: Morning Walk",
+            target = UndoTarget.Habit(habit = habit, dateKey = today, previousCheckIn = null)
+        )
+        assertTrue(undoEvent.target is UndoTarget.Habit)
+
+        // Simulate Undo removing today's check-in
+        checkInsWithToday.remove(today)
+        val (streakAfterUndo, _) = Engine2TrackingRepository.computeStreak(habit, checkInsWithToday)
+        assertEquals(2L, streakAfterUndo)
+    }
+
+    @Test
+    fun `reminder stableRequestCode is always non-negative and deterministic`() {
+        val ids = listOf("habit_alpha", "habit_beta", "task_123", "negative_seed_42", "abc")
+        ids.forEach { id ->
+            val code = ReminderEngine.stableRequestCode(id)
+            assertTrue("Expected non-negative requestCode for $id, got $code", code >= 0)
+            assertEquals(code, ReminderEngine.stableRequestCode(id))
+        }
+    }
+
+    @Test
+    fun `task reminder rolls forward to tomorrow when due today and time already passed`() {
+        val lateNow = Calendar.getInstance().apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.DECEMBER)
+            set(Calendar.DAY_OF_MONTH, 15)
+            set(Calendar.HOUR_OF_DAY, 20)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val taskSchedule = ReminderSchedule(
+            itemId = "t_roll",
+            kind = ReminderKind.TASK,
+            title = "Evening Wrap",
+            subtitle = "Personal",
+            hour = 9,
+            minute = 0,
+            triggerAtMillis = lateNow
+        )
+        val nextTrigger = ReminderEngine.computeNextTriggerMillis(taskSchedule, lateNow)
+        val cal = Calendar.getInstance().apply { timeInMillis = nextTrigger }
+        assertEquals(16, cal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(9, cal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(0, cal.get(Calendar.MINUTE))
+    }
+
+    @Test
+    fun `insights analytics builds 7-day rhythm, 28-day heatmap, and per-habit breakdown`() {
+        val today = "2026-12-19" // Saturday
+        val yesterday = "2026-12-18" // Friday
+        val twoDaysAgo = "2026-12-17" // Thursday
+        val hDaily = HabitItem(
+            id = "h_daily",
+            title = "Read",
+            scheduleType = ScheduleType.DAILY.name,
+            currentStreak = 3L,
+            bestStreak = 5L
+        )
+        val hMonOnly = HabitItem(
+            id = "h_mon",
+            title = "Plan Week",
+            scheduleType = ScheduleType.WEEKLY_DAYS.name,
+            scheduledDays = listOf(1L), // Monday only
+            currentStreak = 1L,
+            bestStreak = 2L
+        )
+        val checkIns = listOf(
+            HabitCheckIn(habitId = "h_daily", dateKey = today, status = CheckInStatus.COMPLETED.name),
+            HabitCheckIn(habitId = "h_daily", dateKey = yesterday, status = CheckInStatus.REST_DAY.name),
+            HabitCheckIn(habitId = "h_daily", dateKey = twoDaysAgo, status = CheckInStatus.COMPLETED.name),
+            HabitCheckIn(habitId = "h_mon", dateKey = "2026-12-14", status = CheckInStatus.COMPLETED.name)
+        )
+
+        val rhythm = com.example.ui.screens.InsightsAnalytics.buildLast7DaysRhythm(
+            habits = listOf(hDaily, hMonOnly),
+            checkIns = checkIns,
+            todayDateKey = today
+        )
+        assertEquals(7, rhythm.size)
+        assertEquals("Today", rhythm.last().weekdayLabel)
+        assertTrue(rhythm.last().isToday)
+        assertEquals(1, rhythm.last().completedCount)
+        assertEquals(4, rhythm.sumOf { it.completedCount })
+
+        val heatmap = com.example.ui.screens.InsightsAnalytics.build28DayHeatmap(
+            habits = listOf(hDaily, hMonOnly),
+            checkIns = checkIns,
+            todayDateKey = today
+        )
+        assertEquals(28, heatmap.size)
+        assertTrue(heatmap.last().isToday)
+        assertEquals(1f, heatmap.last().intensity, 0.001f)
+        assertEquals(4, heatmap.count { it.completedCount > 0 })
+
+        val breakdown = com.example.ui.screens.InsightsAnalytics.buildHabitBreakdown(
+            habits = listOf(hDaily, hMonOnly),
+            checkIns = checkIns,
+            todayDateKey = today
+        )
+        assertEquals(2, breakdown.size)
+        // Monday-only habit hit 1/1 scheduled -> 100%, should sort first
+        assertEquals("h_mon", breakdown[0].habit.id)
+        assertEquals(100, breakdown[0].ratePercent)
+        // Daily habit hit 3/7 -> 42%
+        assertEquals("h_daily", breakdown[1].habit.id)
+        assertEquals(3, breakdown[1].completedLast7)
+        assertEquals(7, breakdown[1].scheduledLast7)
+        assertEquals(42, breakdown[1].ratePercent)
+    }
+
+    @Test
+    fun `data export formatter builds escaped full JSON backup and RFC-4180 CSV`() {
+        val habit = HabitItem(
+            id = "h_1",
+            title = "Read \"Deep Work\", Ch. 1",
+            category = "Study",
+            targetValue = 20L,
+            unit = "pages",
+            scheduleType = ScheduleType.DAILY.name,
+            currentStreak = 4L,
+            bestStreak = 9L
+        )
+        val task = TaskItem(
+            id = "t_1",
+            title = "Submit\nLab Report",
+            category = "School",
+            priority = "HIGH",
+            completed = true,
+            dueDateMillis = 1766000000000L
+        )
+        val checkIn = HabitCheckIn(
+            habitId = "h_1",
+            dateKey = "2026-12-19",
+            status = CheckInStatus.COMPLETED.name,
+            loggedValue = 25L,
+            lastEditNote = "Great session, felt focused!"
+        )
+        val reminder = ReminderSchedule(
+            itemId = "h_1",
+            kind = ReminderKind.HABIT,
+            title = "Read",
+            subtitle = "20 pages",
+            hour = 8,
+            minute = 30
+        )
+
+        val json = com.example.core.DataExportFormatter.buildFullBackupJson(
+            userId = "u_42",
+            profile = null,
+            habits = listOf(habit),
+            tasks = listOf(task),
+            checkIns = listOf(checkIn),
+            reminders = listOf(reminder),
+            exportedAtIso = "2026-12-19T12:00:00Z"
+        )
+        assertTrue(json.contains("\"schemaVersion\": 2"))
+        assertTrue(json.contains("\"exportedAt\": \"2026-12-19T12:00:00Z\""))
+        assertTrue(json.contains("\"title\": \"Read \\\"Deep Work\\\", Ch. 1\""))
+        assertTrue(json.contains("\"title\": \"Submit\\nLab Report\""))
+        assertTrue(json.contains("\"habitsTracked\": 1"))
+        assertTrue(json.contains("\"checkInsLogged\": 1"))
+
+        val csv = com.example.core.DataExportFormatter.buildCheckInsCsv(
+            habits = listOf(habit),
+            checkIns = listOf(checkIn)
+        )
+        val lines = csv.trimEnd().lines()
+        assertEquals("date,habit_title,category,status,logged_value,target_value,unit,note", lines[0])
+        assertEquals(
+            "2026-12-19,\"Read \"\"Deep Work\"\", Ch. 1\",Study,COMPLETED,25,20,pages,\"Great session, felt focused!\"",
+            lines[1]
+        )
+
+        val preview = com.example.core.DataExportFormatter.previewLines((1..20).joinToString("\n") { "line $it" }, maxLines = 5)
+        assertTrue(preview.contains("… (15 more lines)"))
+        assertEquals("512 B", com.example.core.DataExportFormatter.formatByteSize(512))
+        assertEquals("2.0 KB", com.example.core.DataExportFormatter.formatByteSize(2048))
+        val cal = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 19, 12, 0, 0)
+        }
+        assertEquals("habitquest-backup-2026-12-19.csv", com.example.core.DataExportFormatter.buildBackupFileName(".csv", cal.timeInMillis))
     }
 }

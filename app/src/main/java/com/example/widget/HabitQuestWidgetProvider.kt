@@ -114,6 +114,7 @@ class HabitQuestWidgetProvider : AppWidgetProvider() {
         newOptions: Bundle
     ) {
         updateSingleWidget(context, appWidgetManager, appWidgetId, newOptions)
+        appWidgetManager.notifyAppWidgetViewDataChanged(intArrayOf(appWidgetId), R.id.widget_list_view)
     }
 
     override fun onDisabled(context: Context) {
@@ -462,16 +463,17 @@ class HabitQuestWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_refresh_button, refreshPending)
 
             // Header & Summary
+            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250) ?: 250
+            val minHeightDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 170) ?: 170
             views.setTextViewText(R.id.widget_title, "Today")
-            if (snapshot.dateLabel.isNotBlank()) {
+            if (snapshot.dateLabel.isNotBlank() && minHeightDp >= 125) {
                 views.setViewVisibility(R.id.widget_date_label, View.VISIBLE)
                 views.setTextViewText(R.id.widget_date_label, snapshot.dateLabel)
             } else {
                 views.setViewVisibility(R.id.widget_date_label, View.GONE)
             }
 
-            val minWidthDp = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250) ?: 250
-            if (snapshot.signedIn && displayPrefs.showXpBadge && minWidthDp >= 200) {
+            if (snapshot.signedIn && displayPrefs.showXpBadge && minWidthDp >= 210) {
                 views.setViewVisibility(R.id.widget_xp_pill, View.VISIBLE)
                 val pillText = if (snapshot.bestStreak > 0) {
                     "LV ${snapshot.level} · ${snapshot.bestStreak}d"

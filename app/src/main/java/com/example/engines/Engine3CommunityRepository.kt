@@ -1,6 +1,8 @@
 package com.example.engines
 
+import com.example.core.FirebaseTrustedBackendClient
 import com.example.core.OperationType
+import com.example.core.TrustedBackendClient
 import com.example.core.handleFirestoreError
 import com.example.domain.model.CampusVerificationRequest
 import com.example.domain.model.Challenge
@@ -34,7 +36,8 @@ import java.util.UUID
 
 class Engine3CommunityRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val trustedBackend: TrustedBackendClient = FirebaseTrustedBackendClient()
 ) {
     private fun requireUserId(): String =
         auth.currentUser?.uid
@@ -349,9 +352,8 @@ class Engine3CommunityRepository(
     }
 
     /**
-     * Section 13.1 Shared-System Flow:
-     * Updates eligible active challenges from ONE verified habit check-in without creating duplicate records.
-     * Returns list of newly completed ChallengeMemberships so Engine 4 can award completion XP once!
+     * Routes eligible habit activity contributions through the trusted `recordChallengeProgress`
+     * Cloud Function so challenge progress, rule limits, and completion status cannot be forged.
      */
     suspend fun applyEligibleActivityToChallenges(
         unit: String,
@@ -360,80 +362,74 @@ class Engine3CommunityRepository(
         activeMemberships: List<ChallengeMembership>
     ): Result<List<ChallengeMembership>> {
         if (deltaAmount <= 0L) return Result.success(emptyList())
-        val path = "users/${auth.currentUser?.uid ?: "unauth"}/challenge_memberships"
         return try {
-            val uid = requireUserId()
+            requireUserId()
             val newlyCompleted = mutableListOf<ChallengeMembership>()
             for (mem in activeMemberships) {
                 if (mem.status != "ACTIVE") continue
                 val unitMatches = mem.unit.equals(unit, ignoreCase = true) || mem.unit.equals("sessions", ignoreCase = true)
                 if (!unitMatches) continue
                 val increment = if (mem.unit.equals("sessions", ignoreCase = true)) 1L else deltaAmount
-                // Prevent session double-counting same day when unit is sessions
                 if (mem.unit.equals("sessions", ignoreCase = true) && mem.lastContributedDateKey == dateKey) continue
 
-                val nextProgress = (mem.currentProgress + increment).coerceAtMost(mem.targetValue)
-                val nextStatus = if (nextProgress >= mem.targetValue) "COMPLETED" else "ACTIVE"
-                db.collection("users").document(uid)
-                    .collection("challenge_memberships").document(mem.challengeId)
-                    .update(
-                        mapOf(
-                            "currentProgress" to nextProgress,
-                            "status" to nextStatus,
-                            "lastContributedDateKey" to dateKey,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                if (nextStatus == "COMPLETED") {
-                    newlyCompleted.add(mem.copy(currentProgress = nextProgress, status = "COMPLETED"))
+                val res = trustedBackend.recordChallengeProgress(
+                    challengeId = mem.challengeId,
+                    delta = increment.coerceIn(1L, 1000L),
+                    dateKey = dateKey
+                ).getOrNull() ?: continue
+
+                if (res.newlyCompleted) {
+                    newlyCompleted.add(mem.copy(currentProgress = res.currentProgress, status = "COMPLETED"))
                 }
             }
             Result.success(newlyCompleted)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
 
+    /**
+     * Validates verificationMode rules client-side and delegates authoritative progress &
+     * completion state transitions to the trusted `recordChallengeProgress` Cloud Function.
+     * Direct `markComplete` bypasses are removed.
+     */
     suspend fun logChallengeProgress(
         challenge: Challenge,
         currentMembership: ChallengeMembership,
         delta: Long,
-        markComplete: Boolean = false
+        evidenceNote: String = ""
     ): Result<ChallengeMembership?> {
-        val path = "users/${auth.currentUser?.uid ?: "unauth"}/challenge_memberships/${challenge.id}"
         return try {
-            val uid = requireUserId()
-            val wasCompleted = currentMembership.status == "COMPLETED"
-            val nextProgress = if (markComplete) {
-                challenge.targetValue
-            } else {
-                (currentMembership.currentProgress + delta.coerceAtLeast(1L)).coerceAtMost(challenge.targetValue)
+            requireUserId()
+            val mode = VerificationMode.fromRaw(challenge.verificationMode)
+            if (mode == VerificationMode.FRIEND || mode == VerificationMode.ORGANISER) {
+                return Result.failure(
+                    IllegalStateException("This challenge requires $mode verification and cannot be self-completed.")
+                )
             }
-            val nextStatus = if (markComplete || nextProgress >= challenge.targetValue) "COMPLETED" else "ACTIVE"
+            if (mode == VerificationMode.EVIDENCE && evidenceNote.trim().length < 10) {
+                return Result.failure(
+                    IllegalArgumentException("Provide an evidence note or proof link (at least 10 characters).")
+                )
+            }
+            val safeDelta = delta.coerceIn(1L, 1000L)
             val todayKey = Engine2TrackingRepository.todayDateKey()
+            val res = trustedBackend.recordChallengeProgress(
+                challengeId = challenge.id,
+                delta = safeDelta,
+                dateKey = todayKey,
+                evidenceNote = evidenceNote.trim()
+            ).getOrThrow()
 
-            db.collection("users").document(uid)
-                .collection("challenge_memberships").document(challenge.id)
-                .update(
-                    mapOf(
-                        "currentProgress" to nextProgress,
-                        "status" to nextStatus,
-                        "lastContributedDateKey" to todayKey,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-
-            val newlyCompleted = if (!wasCompleted && nextStatus == "COMPLETED") {
-                currentMembership.copy(currentProgress = nextProgress, status = "COMPLETED")
+            val newlyCompleted = if (currentMembership.status != "COMPLETED" && res.newlyCompleted) {
+                currentMembership.copy(currentProgress = res.currentProgress, status = "COMPLETED")
             } else null
             Result.success(newlyCompleted)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -821,30 +817,21 @@ class Engine3CommunityRepository(
         groupId: String,
         challenge: GroupChallenge,
         memberName: String,
-        delta: Long,
-        markComplete: Boolean = false
+        delta: Long
     ): Result<Boolean> {
         val path = "groups/$groupId/challenges/${challenge.id}"
         return try {
             val uid = requireUserId()
             val prev = challenge.progressByUser[uid] ?: 0L
-            val next = if (markComplete) {
-                challenge.targetValue
-            } else {
-                (prev + delta.coerceAtLeast(1L)).coerceIn(0L, challenge.targetValue)
-            }
-            val updatedProgress = challenge.progressByUser.toMutableMap().apply {
-                put(uid, next)
-            }
-            val updatedNames = challenge.memberNames.toMutableMap().apply {
-                put(uid, memberName.ifBlank { "Member" }.take(60))
-            }
+            val boundedDelta = delta.coerceIn(1L, challenge.targetValue.coerceAtLeast(1L))
+            val next = (prev + boundedDelta).coerceIn(prev, challenge.targetValue)
+            // Dot-notation updates only the caller's own map key so other members' scores cannot be clobbered.
             db.collection("groups").document(groupId)
                 .collection("challenges").document(challenge.id)
                 .update(
                     mapOf(
-                        "progressByUser" to updatedProgress,
-                        "memberNames" to updatedNames,
+                        "progressByUser.$uid" to next,
+                        "memberNames.$uid" to memberName.ifBlank { "Member" }.take(60),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -945,85 +932,32 @@ class Engine3CommunityRepository(
         }
     }
 
-    suspend fun joinVerifiedCollege(profile: UserProfile, college: CollegeCommunity): Result<Unit> {
-        val path = "colleges/${college.id}"
-        return try {
-            val uid = requireUserId()
-            if (profile.verifiedCollegeId == college.id) return Result.success(Unit)
-            val prevCollegeId = profile.verifiedCollegeId
-            db.collection("users").document(uid)
-                .update(
-                    mapOf(
-                        "verifiedCollegeId" to college.id,
-                        "collegeName" to college.name.take(80),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            if (prevCollegeId.isNotBlank()) {
-                runCatching {
-                    val prevRef = db.collection("colleges").document(prevCollegeId)
-                    val prevSnap = prevRef.get().await()
-                    val prevCount = prevSnap.getLong("memberCount") ?: 0L
-                    if (prevSnap.exists() && prevCount > 0L) {
-                        prevRef.update(
-                            mapOf(
-                                "memberCount" to FieldValue.increment(-1L),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
-                    }
-                }
-            }
-            db.collection("colleges").document(college.id)
-                .update(
-                    mapOf(
-                        "memberCount" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+    suspend fun joinVerifiedCollege(profile: UserProfile, college: CollegeCommunity): Result<Unit> = try {
+        requireUserId()
+        if (profile.verifiedCollegeId == college.id) {
             Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+        } else {
+            trustedBackend.setCollegeMembership(college.id).getOrThrow()
+            Result.success(Unit)
         }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
-    suspend fun leaveVerifiedCollege(profile: UserProfile): Result<Unit> {
-        val prevCollegeId = profile.verifiedCollegeId
-        val path = "colleges/$prevCollegeId"
-        return try {
-            val uid = requireUserId()
-            if (prevCollegeId.isBlank()) return Result.success(Unit)
-            db.collection("users").document(uid)
-                .update(
-                    mapOf(
-                        "verifiedCollegeId" to "",
-                        "collegeName" to "",
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            runCatching {
-                val prevRef = db.collection("colleges").document(prevCollegeId)
-                val prevSnap = prevRef.get().await()
-                val prevCount = prevSnap.getLong("memberCount") ?: 0L
-                if (prevSnap.exists() && prevCount > 0L) {
-                    prevRef.update(
-                        mapOf(
-                            "memberCount" to FieldValue.increment(-1L),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                }
-            }
+    suspend fun leaveVerifiedCollege(profile: UserProfile): Result<Unit> = try {
+        requireUserId()
+        if (profile.verifiedCollegeId.isBlank()) {
             Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+        } else {
+            trustedBackend.setCollegeMembership(null).getOrThrow()
+            Result.success(Unit)
         }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     fun observeCompetitions(): Flow<List<Competition>> = flow {
@@ -1568,7 +1502,6 @@ class Engine3CommunityRepository(
                         .update(
                             mapOf(
                                 "verifiedCollegeId" to createdCollegeId,
-                                "collegeName" to req.collegeName.trim().take(80),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         ).await()

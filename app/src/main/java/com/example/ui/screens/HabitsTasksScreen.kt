@@ -84,9 +84,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -883,8 +889,17 @@ private fun HabitDetailCard(
                 }
             }
 
+            val completedLast14 = (13 downTo 0).count { offset ->
+                val dk = Engine2TrackingRepository.dateKeyDaysAgo(offset)
+                val st = CheckInStatus.fromRaw(byDate[dk]?.status)
+                st == CheckInStatus.COMPLETED || st == CheckInStatus.REST_DAY
+            }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "Last 14 days: $completedLast14 of 14 completed"
+                    },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1012,26 +1027,41 @@ private fun ManageTaskCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    shadowElevation = 4.dp,
-                    border = BorderStroke(
-                        width = 1.5.dp,
-                        color = if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(24.dp)
-                        .bounceClick(pressedScale = 0.97f) { onToggleComplete() }
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .clip(ControlShape)
+                        .bounceClick(pressedScale = 0.96f) { onToggleComplete() }
+                        .semantics {
+                            role = Role.Checkbox
+                            contentDescription = if (task.completed) {
+                                "Mark ${task.title} as not completed"
+                            } else {
+                                "Mark ${task.title} as completed"
+                            }
+                        }
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        if (task.completed) {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = "Completed",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(15.dp)
-                            )
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(
+                            width = 1.5.dp,
+                            color = if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            if (task.completed) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1124,8 +1154,13 @@ private fun ManageTaskCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(ControlShape)
-                        .bounceClick(pressedScale = 0.97f) { onToggleSubtask(sub) }
+                        .toggleable(
+                            value = checked,
+                            role = Role.Checkbox,
+                            onValueChange = { onToggleSubtask(sub) }
+                        )
                         .padding(vertical = 6.dp, horizontal = 4.dp)
                 ) {
                     Surface(

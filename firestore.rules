@@ -27,20 +27,65 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Trusted role check ONLY: custom claims or server-managed admins/{uid} doc.
+    // Hardcoded personal email addresses are intentionally NOT used for security.
     function isAdmin() {
       return isSignedIn() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        ('email' in request.auth.token &&
-         'email_verified' in request.auth.token &&
-         request.auth.token.email in ['pardhukilli273@gmail.com', 'pardhasaradhikilli273@gmail.com'] &&
-         request.auth.token.email_verified == true)
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
-    function isVerifiedOrganiser() {
+    function isCollegeAdmin(collegeId) {
       return isSignedIn() &&
+        collegeId is string && collegeId.size() >= 1 && (
+          isAdmin() ||
+          ('collegeAdminId' in request.auth.token && request.auth.token.collegeAdminId == collegeId) ||
+          (exists(/databases/$(database)/documents/colleges/$(collegeId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/colleges/$(collegeId)).data.organiserUids)
+        );
+    }
+
+    function isVerifiedOrganiser() {
+      return isSignedIn() && (
+        ('organiser' in request.auth.token && request.auth.token.organiser == true) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ORGANISER')
+      );
+    }
+
+    function friendshipDocId(uidA, uidB) {
+      return uidA < uidB ? (uidA + '_' + uidB) : (uidB + '_' + uidA);
+    }
+
+    function areAcceptedFriends(uidA, uidB) {
+      return isSignedIn() &&
+        uidA != uidB &&
+        exists(/databases/$(database)/documents/friendships/$(friendshipDocId(uidA, uidB))) &&
+        get(/databases/$(database)/documents/friendships/$(friendshipDocId(uidA, uidB))).data.status == 'ACCEPTED';
+    }
+
+    function sameVerifiedCollege(ownerCollegeId) {
+      return isSignedIn() &&
+        ownerCollegeId is string && ownerCollegeId.size() >= 1 &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ORGANISER';
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verifiedCollegeId == ownerCollegeId;
+    }
+
+    function sharesGroupWith(ownerId) {
+      // Deterministic server-managed pair index (written by Cloud Functions on group membership changes)
+      return isSignedIn() &&
+        ownerId != request.auth.uid &&
+        exists(/databases/$(database)/documents/group_links/$(friendshipDocId(ownerId, request.auth.uid)));
+    }
+
+    function canViewScopedResource(ownerId, visibility, ownerCollegeId) {
+      return isOwner(ownerId) ||
+        isAdmin() ||
+        visibility == 'PUBLIC' ||
+        (visibility == 'FRIENDS' && areAcceptedFriends(ownerId, request.auth.uid)) ||
+        (visibility == 'COLLEGE' && sameVerifiedCollege(ownerCollegeId)) ||
+        (visibility == 'GROUPS' && sharesGroupWith(ownerId));
     }
 
     function isBoundedString(val, minLen, maxLen) {
@@ -67,7 +112,7 @@ service cloud.firestore {
         (!('hostel' in data) || isBoundedString(data.hostel, 0, 60)) &&
         (!('academicYear' in data) || isBoundedString(data.academicYear, 0, 30)) &&
         (!('goals' in data) || (data.goals is list && data.goals.size() <= 10 && (data.goals.size() == 0 || data.goals[0] is string))) &&
-        data.profileVisibility in ['PUBLIC', 'FRIENDS', 'PRIVATE'] &&
+        data.profileVisibility in ['PUBLIC', 'FRIENDS', 'GROUPS', 'COLLEGE', 'PRIVATE'] &&
         data.leaderboardOptIn is bool &&
         data.xp is int && data.xp >= 0 && data.xp <= 10000000 &&
         data.level is int && data.level >= 1 && data.level <= 999 &&
@@ -85,12 +130,24 @@ service cloud.firestore {
         data.aiRecommendationsEnabled is bool &&
         data.aiShareHabits is bool &&
         data.aiShareStats is bool &&
+        (!('aiConsentAccepted' in data) || data.aiConsentAccepted is bool) &&
         data.habitRemindersEnabled is bool &&
         data.taskRemindersEnabled is bool &&
         data.socialNotificationsEnabled is bool &&
         data.quietHoursStart is int && data.quietHoursStart >= 0 && data.quietHoursStart <= 23 &&
         data.quietHoursEnd is int && data.quietHoursEnd >= 0 && data.quietHoursEnd <= 23 &&
         data.deactivated is bool &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivateAcademic(data) {
+      return isBoundedString(data.userId, 1, 128) &&
+        (!('collegeName' in data) || isBoundedString(data.collegeName, 0, 80)) &&
+        (!('department' in data) || isBoundedString(data.department, 0, 60)) &&
+        (!('hostel' in data) || isBoundedString(data.hostel, 0, 60)) &&
+        (!('academicYear' in data) || isBoundedString(data.academicYear, 0, 30)) &&
+        (!('goals' in data) || (data.goals is list && data.goals.size() <= 10 && (data.goals.size() == 0 || data.goals[0] is string))) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -127,7 +184,7 @@ service cloud.firestore {
         data.reduceGoal is bool &&
         data.difficulty in ['EASY', 'MEDIUM', 'HARD'] &&
         data.priority in ['LOW', 'MEDIUM', 'HIGH'] &&
-        data.visibility in ['PRIVATE', 'FRIENDS', 'PUBLIC'] &&
+        data.visibility in ['PRIVATE', 'FRIENDS', 'GROUPS', 'COLLEGE', 'PUBLIC'] &&
         (!('routineId' in data) || isBoundedString(data.routineId, 0, 128)) &&
         (!('stackAfterHabitId' in data) || isBoundedString(data.stackAfterHabitId, 0, 128)) &&
         (!('startMinuteOfDay' in data) || (data.startMinuteOfDay is int && data.startMinuteOfDay >= -1 && data.startMinuteOfDay <= 1439)) &&
@@ -160,16 +217,6 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
-    function isValidXpLedger(data) {
-      return isBoundedString(data.userId, 1, 128) &&
-        data.sourceType in ['CHECKIN', 'TASK', 'CHALLENGE', 'STREAK', 'QUEST', 'REWARD_REDEEM'] &&
-        isBoundedString(data.sourceId, 1, 160) &&
-        isBoundedString(data.description, 1, 200) &&
-        data.xpDelta is int && data.xpDelta >= 0 && data.xpDelta <= 500 &&
-        data.coinDelta is int && data.coinDelta >= -10000 && data.coinDelta <= 500 &&
-        isValidTimestamp(data.createdAt);
-    }
-
     function isValidNotification(data) {
       return isBoundedString(data.userId, 1, 128) &&
         isBoundedString(data.title, 1, 120) &&
@@ -196,10 +243,11 @@ service cloud.firestore {
         isBoundedString(data.challengeTitle, 1, 120) &&
         data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 100000 &&
         isBoundedString(data.unit, 1, 30) &&
-        data.currentProgress is int && data.currentProgress >= 0 && data.currentProgress <= 1000000 &&
+        data.currentProgress is int && data.currentProgress >= 0 && data.currentProgress <= data.targetValue &&
         data.status in ['ACTIVE', 'COMPLETED', 'LEFT'] &&
-        data.xpReward is int && data.xpReward >= 0 && data.xpReward <= 5000 &&
+        data.xpReward is int && data.xpReward >= 0 && data.xpReward <= 1000 &&
         (!('lastContributedDateKey' in data) || isBoundedString(data.lastContributedDateKey, 0, 16)) &&
+        (!('evidenceNote' in data) || isBoundedString(data.evidenceNote, 0, 400)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -232,8 +280,10 @@ service cloud.firestore {
     function isValidFriendship(data) {
       return data.userIds is list && data.userIds.size() == 2 &&
         data.userIds[0] is string && data.userIds[1] is string &&
+        data.userIds[0] < data.userIds[1] &&
         isBoundedString(data.requesterId, 1, 128) &&
         isBoundedString(data.recipientId, 1, 128) &&
+        data.requesterId != data.recipientId &&
         data.requesterId in data.userIds &&
         data.recipientId in data.userIds &&
         isBoundedString(data.requesterName, 1, 80) &&
@@ -362,17 +412,41 @@ service cloud.firestore {
         isValidTimestamp(data.createdAt);
     }
 
-    // --- ADMINS REGISTRY ---
+    // --- SERVER-MANAGED REGISTRIES ---
     match /admins/{adminId} {
       allow get: if isOwner(adminId) || isAdmin();
       allow list, create, update, delete: if false;
     }
 
+    // Server-managed shared-group pair index for GROUPS visibility checks
+    match /group_links/{pairId} {
+      allow get, list, create, update, delete: if false;
+    }
+
+    // Public non-PII leaderboard entries (strictly written by Cloud Functions)
+    // Never exposes email, hostel, department, year, goals, or private habit history.
+    match /leaderboards/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (
+        isOwner(userId) ||
+        (existing().profileVisibility == 'PUBLIC' && existing().leaderboardOptIn == true) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        (resource.data.profileVisibility == 'PUBLIC' && resource.data.leaderboardOptIn == true) ||
+        isAdmin()
+      );
+      allow create, update, delete: if false;
+    }
+
     // --- ENGINE 1: USER PROFILES & SUBCOLLECTIONS ---
     match /users/{userId} {
-      allow get: if isValidId(userId) && isSignedIn() && (
-        isOwner(userId) || existing().profileVisibility == 'PUBLIC' || isAdmin()
+      allow get: if isValidId(userId) && isSignedIn() && canViewScopedResource(
+        userId,
+        existing().profileVisibility,
+        ('verifiedCollegeId' in existing() ? existing().verifiedCollegeId : '')
       );
+      // List queries must explicitly filter profileVisibility == 'PUBLIC' (rules are not filters).
+      // Private academic/personal fields are stored in /users/{userId}/private/academic.
       allow list: if isSignedIn() && (
         resource.data.userId == request.auth.uid ||
         resource.data.profileVisibility == 'PUBLIC' ||
@@ -380,52 +454,72 @@ service cloud.firestore {
       );
       allow create: if isValidId(userId) && isOwner(userId) &&
         incoming().userId == request.auth.uid &&
-        (incoming().role == 'STUDENT' || (incoming().role == 'ADMIN' && isAdmin())) &&
+        incoming().role == 'STUDENT' &&
         incoming().xp == 0 &&
         incoming().level == 1 &&
         incoming().coins == 0 &&
+        (!('unlockedItems' in incoming()) || incoming().unlockedItems.size() == 0) &&
+        (!('verifiedCollegeId' in incoming()) || incoming().verifiedCollegeId == '') &&
         incoming().keys().hasAll(['userId', 'displayName', 'username', 'profileVisibility', 'leaderboardOptIn', 'xp', 'level', 'coins', 'role', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'displayName', 'username', 'bio', 'avatarColorHex', 'avatarIcon', 'avatarPhotoBase64', 'collegeName', 'department', 'hostel', 'academicYear', 'goals', 'profileVisibility', 'leaderboardOptIn', 'xp', 'level', 'coins', 'unlockedItems', 'role', 'verifiedCollegeId', 'createdAt', 'updatedAt']) &&
         isValidUserProfile(incoming());
 
+      // Ordinary users can NEVER directly modify xp, level, coins, unlockedItems, role, or verifiedCollegeId.
+      // Those sensitive mutations are enforced exclusively by trusted Cloud Functions / Admin SDK.
       allow update: if isValidId(userId) && isSignedIn() && isValidUserProfile(incoming()) && (
         (isAdmin() &&
           incoming().userId == existing().userId &&
-          incoming().createdAt == existing().createdAt) ||
+          incoming().createdAt == existing().createdAt &&
+          incoming().xp == existing().xp &&
+          incoming().level == existing().level &&
+          incoming().coins == existing().coins &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'verifiedCollegeId', 'updatedAt'])) ||
         (isOwner(userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().role == existing().role &&
-          incoming().xp >= existing().xp &&
-          incoming().xp <= existing().xp + 500 &&
+          incoming().xp == existing().xp &&
+          incoming().level == existing().level &&
+          incoming().coins == existing().coins &&
+          (!('unlockedItems' in existing()) ? !('unlockedItems' in incoming()) : incoming().unlockedItems == existing().unlockedItems) &&
+          (!('verifiedCollegeId' in existing()) ? (!('verifiedCollegeId' in incoming()) || incoming().verifiedCollegeId == '') : incoming().verifiedCollegeId == existing().verifiedCollegeId) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'username', 'bio', 'avatarColorHex', 'avatarIcon', 'avatarPhotoBase64',
-            'collegeName', 'department', 'hostel', 'academicYear', 'goals',
-            'profileVisibility', 'leaderboardOptIn', 'xp', 'level', 'coins',
-            'unlockedItems', 'verifiedCollegeId', 'updatedAt'
+            'profileVisibility', 'leaderboardOptIn', 'updatedAt'
           ]))
       );
 
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
 
-      // Private PII & AI consent
+      // Private PII, AI consent, and academic/personal info (owner/admin only)
       match /private/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
         allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(docId) && isOwner(userId) &&
-          incoming().userId == request.auth.uid &&
-          incoming().keys().hasAll(['userId', 'aiRecommendationsEnabled', 'aiShareHabits', 'aiShareStats', 'habitRemindersEnabled', 'taskRemindersEnabled', 'socialNotificationsEnabled', 'quietHoursStart', 'quietHoursEnd', 'deactivated', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'email', 'aiRecommendationsEnabled', 'aiShareHabits', 'aiShareStats', 'habitRemindersEnabled', 'taskRemindersEnabled', 'socialNotificationsEnabled', 'quietHoursStart', 'quietHoursEnd', 'deactivated', 'createdAt', 'updatedAt']) &&
-          isValidPrivateSettings(incoming());
+          incoming().userId == request.auth.uid && (
+            (docId == 'account' &&
+              incoming().keys().hasAll(['userId', 'aiRecommendationsEnabled', 'aiShareHabits', 'aiShareStats', 'habitRemindersEnabled', 'taskRemindersEnabled', 'socialNotificationsEnabled', 'quietHoursStart', 'quietHoursEnd', 'deactivated', 'createdAt', 'updatedAt']) &&
+              incoming().keys().hasOnly(['userId', 'email', 'aiRecommendationsEnabled', 'aiShareHabits', 'aiShareStats', 'aiConsentAccepted', 'habitRemindersEnabled', 'taskRemindersEnabled', 'socialNotificationsEnabled', 'quietHoursStart', 'quietHoursEnd', 'deactivated', 'createdAt', 'updatedAt']) &&
+              isValidPrivateSettings(incoming())) ||
+            (docId == 'academic' &&
+              incoming().keys().hasAll(['userId', 'createdAt', 'updatedAt']) &&
+              incoming().keys().hasOnly(['userId', 'collegeName', 'department', 'hostel', 'academicYear', 'goals', 'createdAt', 'updatedAt']) &&
+              isValidPrivateAcademic(incoming()))
+          );
         allow update: if isValidId(userId) && isValidId(docId) && isOwner(userId) &&
           incoming().userId == existing().userId &&
-          incoming().createdAt == existing().createdAt &&
-          isValidPrivateSettings(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'aiRecommendationsEnabled', 'aiShareHabits', 'aiShareStats', 'habitRemindersEnabled', 'taskRemindersEnabled', 'socialNotificationsEnabled', 'quietHoursStart', 'quietHoursEnd', 'deactivated', 'updatedAt']);
+          incoming().createdAt == existing().createdAt && (
+            (docId == 'account' &&
+              isValidPrivateSettings(incoming()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['email', 'aiRecommendationsEnabled', 'aiShareHabits', 'aiShareStats', 'aiConsentAccepted', 'habitRemindersEnabled', 'taskRemindersEnabled', 'socialNotificationsEnabled', 'quietHoursStart', 'quietHoursEnd', 'deactivated', 'updatedAt'])) ||
+            (docId == 'academic' &&
+              isValidPrivateAcademic(incoming()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['collegeName', 'department', 'hostel', 'academicYear', 'goals', 'updatedAt']))
+          );
         allow delete: if isValidId(userId) && isValidId(docId) && isOwner(userId);
       }
 
-      // Tasks (Engine 2 - separate from habits)
+      // Tasks (Engine 2 - strictly owner-only)
       match /tasks/{taskId} {
         allow get: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
         allow list: if isOwner(userId);
@@ -442,9 +536,16 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
       }
 
-      // Habits (Engine 2)
+      // Habits (Engine 2 - enforces PUBLIC, FRIENDS, GROUPS, COLLEGE, PRIVATE)
       match /habits/{habitId} {
-        allow get: if isValidId(userId) && isValidId(habitId) && (isOwner(userId) || existing().visibility == 'PUBLIC');
+        allow get: if isValidId(userId) && isValidId(habitId) && canViewScopedResource(
+          userId,
+          existing().visibility,
+          (exists(/databases/$(database)/documents/users/$(userId)) &&
+            'verifiedCollegeId' in get(/databases/$(database)/documents/users/$(userId)).data
+            ? get(/databases/$(database)/documents/users/$(userId)).data.verifiedCollegeId
+            : '')
+        );
         allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(habitId) && isOwner(userId) &&
           incoming().userId == request.auth.uid &&
@@ -459,7 +560,7 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(habitId) && isOwner(userId);
       }
 
-      // Idempotent Daily Check-ins (Engine 2)
+      // Idempotent Daily Check-ins (Engine 2 - strictly owner-only; never exposed on leaderboards)
       match /checkins/{checkinId} {
         allow get: if isValidId(userId) && isValidId(checkinId) && isOwner(userId);
         allow list: if isOwner(userId);
@@ -479,16 +580,11 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(checkinId) && isOwner(userId);
       }
 
-      // Deduplicated XP & Coin Ledger (Engine 4) — append-only, immutable once created!
+      // Deduplicated XP & Coin Ledger (Engine 4) — strictly server-written, immutable!
       match /xp_ledger/{entryId} {
-        allow get: if isValidId(userId) && isValidId(entryId) && isOwner(userId);
-        allow list: if isOwner(userId);
-        allow create: if isValidId(userId) && isValidId(entryId) && isOwner(userId) &&
-          incoming().userId == request.auth.uid &&
-          incoming().keys().hasAll(['userId', 'sourceType', 'sourceId', 'description', 'xpDelta', 'coinDelta', 'createdAt']) &&
-          incoming().keys().hasOnly(['userId', 'sourceType', 'sourceId', 'description', 'xpDelta', 'coinDelta', 'createdAt']) &&
-          isValidXpLedger(incoming());
-        allow update: if false;
+        allow get: if isValidId(userId) && isValidId(entryId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update: if false;
         allow delete: if isValidId(userId) && isValidId(entryId) && isOwner(userId) &&
           exists(/databases/$(database)/documents/users/$(userId)/private/account) &&
           get(/databases/$(database)/documents/users/$(userId)/private/account).data.deactivated == true;
@@ -511,18 +607,18 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(notifId) && isOwner(userId);
       }
 
-      // Reward Redemptions
+      // Reward Redemptions — strictly server-created via redeemReward Cloud Function!
       match /redemptions/{redemptionId} {
         allow get: if isValidId(userId) && isValidId(redemptionId) && (isOwner(userId) || isAdmin());
         allow list: if isOwner(userId) || isAdmin();
-        allow create: if isValidId(userId) && isValidId(redemptionId) && isOwner(userId) &&
-          incoming().userId == request.auth.uid &&
-          incoming().fulfilmentStatus in ['UNLOCKED', 'CLAIMED'] &&
-          incoming().keys().hasAll(['userId', 'rewardId', 'rewardTitle', 'coinCost', 'fulfilmentStatus', 'virtualOnly', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'rewardId', 'rewardTitle', 'coinCost', 'fulfilmentStatus', 'virtualOnly', 'createdAt', 'updatedAt']) &&
-          isValidRedemption(incoming());
+        allow create: if false;
         allow update: if isValidId(userId) && isValidId(redemptionId) && isAdmin() &&
-          isValidRedemption(incoming());
+          incoming().userId == existing().userId &&
+          incoming().rewardId == existing().rewardId &&
+          incoming().coinCost == existing().coinCost &&
+          incoming().createdAt == existing().createdAt &&
+          isValidRedemption(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fulfilmentStatus', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(redemptionId) && (
           isAdmin() ||
           (isOwner(userId) &&
@@ -531,22 +627,40 @@ service cloud.firestore {
         );
       }
 
-      // Challenge Memberships
+      // Challenge Memberships — owner can join (progress=0, ACTIVE), leave (LEFT), or rejoin (reset to 0, ACTIVE).
+      // Verified progress increments and COMPLETED status are strictly server-controlled via recordChallengeProgress.
       match /challenge_memberships/{challengeId} {
         allow get: if isValidId(userId) && isValidId(challengeId) && isOwner(userId);
         allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) &&
           incoming().userId == request.auth.uid &&
           incoming().challengeId == challengeId &&
+          incoming().currentProgress == 0 &&
+          incoming().status == 'ACTIVE' &&
+          (!exists(/databases/$(database)/documents/challenges/$(challengeId)) ||
+            (incoming().targetValue == get(/databases/$(database)/documents/challenges/$(challengeId)).data.targetValue &&
+             incoming().xpReward == get(/databases/$(database)/documents/challenges/$(challengeId)).data.xpReward)) &&
           incoming().keys().hasAll(['userId', 'challengeId', 'challengeTitle', 'targetValue', 'unit', 'currentProgress', 'status', 'xpReward', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'challengeId', 'challengeTitle', 'targetValue', 'unit', 'currentProgress', 'status', 'xpReward', 'lastContributedDateKey', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'challengeId', 'challengeTitle', 'targetValue', 'unit', 'currentProgress', 'status', 'xpReward', 'lastContributedDateKey', 'evidenceNote', 'createdAt', 'updatedAt']) &&
           isValidChallengeMembership(incoming());
         allow update: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) &&
           incoming().userId == existing().userId &&
           incoming().challengeId == existing().challengeId &&
+          incoming().targetValue == existing().targetValue &&
+          incoming().xpReward == existing().xpReward &&
           incoming().createdAt == existing().createdAt &&
-          isValidChallengeMembership(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['currentProgress', 'status', 'lastContributedDateKey', 'updatedAt']);
+          isValidChallengeMembership(incoming()) && (
+            // Leaving an active challenge
+            (existing().status == 'ACTIVE' &&
+              incoming().status == 'LEFT' &&
+              incoming().currentProgress == existing().currentProgress &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+            // Rejoining a left challenge resets progress to 0
+            (existing().status == 'LEFT' &&
+              incoming().status == 'ACTIVE' &&
+              incoming().currentProgress == 0 &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['currentProgress', 'status', 'lastContributedDateKey', 'updatedAt']))
+          );
         allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId);
       }
     }
@@ -555,13 +669,20 @@ service cloud.firestore {
     match /challenge_invites/{inviteCode} {
       allow get: if isValidId(inviteCode) && isSignedIn();
       allow list: if false;
-      allow create, update: if isValidId(inviteCode) && isSignedIn() &&
+      allow create: if isValidId(inviteCode) && isSignedIn() &&
         incoming().creatorId == request.auth.uid &&
         isBoundedString(incoming().challengeId, 1, 128) &&
         isBoundedString(incoming().title, 3, 120) &&
         incoming().keys().hasAll(['challengeId', 'creatorId', 'title', 'createdAt']) &&
         incoming().keys().hasOnly(['challengeId', 'creatorId', 'title', 'createdAt']) &&
         isValidTimestamp(incoming().createdAt);
+      allow update: if isValidId(inviteCode) && isSignedIn() &&
+        existing().creatorId == request.auth.uid &&
+        incoming().creatorId == existing().creatorId &&
+        incoming().challengeId == existing().challengeId &&
+        incoming().createdAt == existing().createdAt &&
+        isBoundedString(incoming().title, 3, 120) &&
+        incoming().keys().hasOnly(['challengeId', 'creatorId', 'title', 'createdAt']);
       allow delete: if isValidId(inviteCode) && isSignedIn() && (
         existing().creatorId == request.auth.uid || isAdmin()
       );
@@ -582,10 +703,15 @@ service cloud.firestore {
       );
       allow create: if isValidId(challengeId) && isSignedIn() &&
         incoming().creatorId == request.auth.uid &&
-        (incoming().officialCollege == false || isVerifiedOrganiser() || isAdmin()) &&
+        incoming().participantCount == 1 &&
+        (incoming().moderationStatus == 'APPROVED' || isAdmin()) &&
+        (incoming().officialCollege == false ||
+          isAdmin() ||
+          (isVerifiedOrganiser() && 'collegeId' in incoming() && isCollegeAdmin(incoming().collegeId))) &&
         (incoming().creatorRole == 'STUDENT' ||
          (incoming().creatorRole == 'ORGANISER' && isVerifiedOrganiser()) ||
          ((incoming().creatorRole == 'PLATFORM' || incoming().creatorRole == 'ADMIN') && isAdmin())) &&
+        (isAdmin() || (incoming().xpReward <= 400 && incoming().coinReward <= 200)) &&
         incoming().keys().hasAll(['creatorId', 'creatorName', 'creatorRole', 'title', 'description', 'category', 'targetValue', 'unit', 'durationDays', 'visibility', 'verificationMode', 'rulesSummary', 'inviteCode', 'participantLimit', 'participantCount', 'xpReward', 'coinReward', 'officialCollege', 'moderationStatus', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['creatorId', 'creatorName', 'creatorRole', 'title', 'description', 'category', 'targetValue', 'unit', 'durationDays', 'visibility', 'verificationMode', 'rulesSummary', 'inviteCode', 'participantLimit', 'participantCount', 'collegeId', 'xpReward', 'coinReward', 'officialCollege', 'moderationStatus', 'createdAt', 'updatedAt']) &&
         isValidChallenge(incoming());
@@ -595,13 +721,21 @@ service cloud.firestore {
           incoming().creatorId == existing().creatorId &&
           incoming().createdAt == existing().createdAt &&
           incoming().officialCollege == existing().officialCollege &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'rulesSummary', 'participantLimit', 'participantCount', 'updatedAt'])) ||
+          incoming().creatorRole == existing().creatorRole &&
+          incoming().xpReward == existing().xpReward &&
+          incoming().coinReward == existing().coinReward &&
+          incoming().targetValue == existing().targetValue &&
+          incoming().verificationMode == existing().verificationMode &&
+          incoming().moderationStatus == existing().moderationStatus &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'rulesSummary', 'participantLimit', 'updatedAt'])) ||
         ((existing().visibility == 'PUBLIC' ||
             (existing().inviteCode.size() >= 4 &&
               exists(/databases/$(database)/documents/challenge_invites/$(existing().inviteCode)))) &&
           incoming().creatorId == existing().creatorId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['participantCount', 'updatedAt']) &&
+          (incoming().participantCount == existing().participantCount + 1 ||
+           incoming().participantCount == existing().participantCount - 1) &&
           incoming().participantCount >= 0 &&
           incoming().participantCount <= existing().participantLimit)
       );
@@ -619,6 +753,7 @@ service cloud.firestore {
       allow create: if isValidId(friendshipId) && isSignedIn() &&
         incoming().requesterId == request.auth.uid &&
         incoming().status == 'PENDING' &&
+        friendshipId == friendshipDocId(incoming().requesterId, incoming().recipientId) &&
         incoming().keys().hasAll(['userIds', 'requesterId', 'recipientId', 'requesterName', 'recipientName', 'status', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userIds', 'requesterId', 'recipientId', 'requesterName', 'recipientName', 'status', 'createdAt', 'updatedAt']) &&
         isValidFriendship(incoming());
@@ -640,16 +775,24 @@ service cloud.firestore {
     match /group_invites/{inviteCode} {
       allow get: if isValidId(inviteCode) && isSignedIn();
       allow list: if false;
-      allow create, update: if isValidId(inviteCode) && isSignedIn() &&
+      allow create: if isValidId(inviteCode) && isSignedIn() &&
         isBoundedString(incoming().groupId, 1, 128) &&
         isBoundedString(incoming().groupName, 2, 80) &&
         isBoundedString(incoming().leaderId, 1, 128) &&
         exists(/databases/$(database)/documents/groups/$(incoming().groupId)) &&
         request.auth.uid in get(/databases/$(database)/documents/groups/$(incoming().groupId)).data.memberIds &&
+        get(/databases/$(database)/documents/groups/$(incoming().groupId)).data.leaderId == incoming().leaderId &&
         get(/databases/$(database)/documents/groups/$(incoming().groupId)).data.inviteCode == inviteCode &&
         incoming().keys().hasAll(['groupId', 'groupName', 'leaderId', 'createdAt']) &&
         incoming().keys().hasOnly(['groupId', 'groupName', 'leaderId', 'createdAt']) &&
         isValidTimestamp(incoming().createdAt);
+      allow update: if isValidId(inviteCode) && isSignedIn() &&
+        (existing().leaderId == request.auth.uid || isAdmin()) &&
+        incoming().groupId == existing().groupId &&
+        incoming().leaderId == existing().leaderId &&
+        incoming().createdAt == existing().createdAt &&
+        isBoundedString(incoming().groupName, 2, 80) &&
+        incoming().keys().hasOnly(['groupId', 'groupName', 'leaderId', 'createdAt']);
       allow delete: if isValidId(inviteCode) && isSignedIn() && (
         existing().leaderId == request.auth.uid || isAdmin()
       );
@@ -673,10 +816,15 @@ service cloud.firestore {
           incoming().leaderId == existing().leaderId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'memberIds', 'memberNames', 'moderatorIds', 'privacy', 'sharedGoalTitle', 'sharedGoalTarget', 'sharedGoalProgress', 'sharedGoalUnit', 'updatedAt'])) ||
+        // Existing non-leader member can only remove THEMSELVES when leaving the group
         (request.auth.uid in existing().memberIds &&
+          !(request.auth.uid in incoming().memberIds) &&
+          existing().memberIds.hasAll(incoming().memberIds) &&
+          incoming().memberIds.size() == existing().memberIds.size() - 1 &&
           incoming().leaderId == existing().leaderId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'memberNames', 'sharedGoalProgress', 'updatedAt'])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'memberNames', 'updatedAt'])) ||
+        // Non-member joining via valid invite code can only add THEMSELVES (+1)
         (!(request.auth.uid in existing().memberIds) &&
           existing().inviteCode.size() >= 4 &&
           exists(/databases/$(database)/documents/group_invites/$(existing().inviteCode)) &&
@@ -694,7 +842,8 @@ service cloud.firestore {
         existing().leaderId == request.auth.uid || isAdmin()
       );
 
-      // Challenges posted inside a group: any member can create & update progress; ONLY group creator (leaderId) or admin can delete!
+      // Challenges posted inside a group: members can ONLY update their OWN progressByUser entry (0..targetValue);
+      // ONLY group creator (leaderId) or admin can update memberIds or delete challenges!
       match /challenges/{challengeId} {
         allow get: if isValidId(groupId) && isValidId(challengeId) && isSignedIn() && (
           request.auth.uid in existing().memberIds ||
@@ -715,15 +864,27 @@ service cloud.firestore {
           incoming().keys().hasOnly(['groupId', 'groupLeaderId', 'creatorId', 'creatorName', 'title', 'description', 'targetValue', 'unit', 'memberIds', 'progressByUser', 'memberNames', 'createdAt', 'updatedAt']) &&
           isValidGroupChallenge(incoming());
         allow update: if isValidId(groupId) && isValidId(challengeId) && isSignedIn() &&
-          (request.auth.uid in existing().memberIds ||
-            request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds ||
-            isAdmin()) &&
           incoming().groupId == existing().groupId &&
           incoming().groupLeaderId == existing().groupLeaderId &&
           incoming().creatorId == existing().creatorId &&
           incoming().createdAt == existing().createdAt &&
-          isValidGroupChallenge(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['progressByUser', 'memberIds', 'memberNames', 'updatedAt']);
+          isValidGroupChallenge(incoming()) && (
+            // Group leader or admin can sync memberIds / memberNames
+            ((existing().groupLeaderId == request.auth.uid || isAdmin()) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'memberNames', 'updatedAt'])) ||
+            // Member can only update THEIR OWN progress key & display name, clamped 0..targetValue
+            ((request.auth.uid in existing().memberIds ||
+              request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['progressByUser', 'memberNames', 'updatedAt']) &&
+              incoming().progressByUser.diff(existing().progressByUser).affectedKeys().hasOnly([request.auth.uid]) &&
+              incoming().memberNames.diff(existing().memberNames).affectedKeys().hasOnly([request.auth.uid]) &&
+              (request.auth.uid in incoming().progressByUser) &&
+              incoming().progressByUser[request.auth.uid] is int &&
+              incoming().progressByUser[request.auth.uid] >= 0 &&
+              incoming().progressByUser[request.auth.uid] <= existing().targetValue &&
+              (!(request.auth.uid in existing().progressByUser) ||
+                incoming().progressByUser[request.auth.uid] >= existing().progressByUser[request.auth.uid]))
+          );
         allow delete: if isValidId(groupId) && isValidId(challengeId) && isSignedIn() && (
           existing().groupLeaderId == request.auth.uid || isAdmin()
         );
@@ -740,11 +901,13 @@ service cloud.firestore {
         isValidCollegeCommunity(incoming());
       allow update: if isValidId(collegeId) && isSignedIn() && isValidCollegeCommunity(incoming()) && (
         isAdmin() ||
-        (existing().verified == true &&
+        // College admin/organiser can manage ONLY metadata of THEIR authorised college
+        (isCollegeAdmin(collegeId) &&
           incoming().verified == existing().verified &&
           incoming().organiserUids == existing().organiserUids &&
+          incoming().memberCount == existing().memberCount &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']))
+          incoming().diff(existing()).affectedKeys().hasOnly(['departments', 'hostels', 'updatedAt']))
       );
       allow delete: if isValidId(collegeId) && isAdmin();
     }
@@ -780,6 +943,8 @@ service cloud.firestore {
       allow create: if isValidId(competitionId) && isSignedIn() &&
         incoming().organiserId == request.auth.uid &&
         (incoming().scope in ['INDIVIDUAL', 'FRIENDS', 'GROUP'] || isVerifiedOrganiser() || isAdmin()) &&
+        incoming().participantUids.size() == 1 &&
+        incoming().participantUids[0] == request.auth.uid &&
         incoming().keys().hasAll(['title', 'description', 'scope', 'visibility', 'organiserId', 'participantUids', 'rulesSummary', 'targetUnit', 'status', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['title', 'description', 'scope', 'visibility', 'collegeId', 'organiserId', 'participantUids', 'rulesSummary', 'targetUnit', 'status', 'winnerName', 'createdAt', 'updatedAt']) &&
         isValidCompetition(incoming());
@@ -789,12 +954,22 @@ service cloud.firestore {
           existing().status != 'COMPLETED' &&
           incoming().organiserId == existing().organiserId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerName', 'participantUids', 'updatedAt'])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerName', 'updatedAt'])) ||
+        // Non-organiser can only add or remove THEIR OWN uid in participantUids
         (existing().visibility == 'PUBLIC' &&
           existing().status != 'COMPLETED' &&
           incoming().organiserId == existing().organiserId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['participantUids', 'updatedAt']))
+          incoming().diff(existing()).affectedKeys().hasOnly(['participantUids', 'updatedAt']) && (
+            (!(request.auth.uid in existing().participantUids) &&
+              request.auth.uid in incoming().participantUids &&
+              incoming().participantUids.hasAll(existing().participantUids) &&
+              incoming().participantUids.size() == existing().participantUids.size() + 1) ||
+            ((request.auth.uid in existing().participantUids) &&
+              !(request.auth.uid in incoming().participantUids) &&
+              existing().participantUids.hasAll(incoming().participantUids) &&
+              incoming().participantUids.size() == existing().participantUids.size() - 1)
+          ))
       );
       allow delete: if isValidId(competitionId) && (
         (isSignedIn() && existing().organiserId == request.auth.uid) || isAdmin()

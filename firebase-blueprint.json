@@ -17,7 +17,7 @@
         "hostel": { "type": "string" },
         "academicYear": { "type": "string" },
         "goals": { "type": "array" },
-        "profileVisibility": { "type": "string", "enum": ["PUBLIC", "FRIENDS", "PRIVATE"] },
+        "profileVisibility": { "type": "string", "enum": ["PUBLIC", "FRIENDS", "GROUPS", "COLLEGE", "PRIVATE"] },
         "leaderboardOptIn": { "type": "boolean" },
         "xp": { "type": "integer" },
         "level": { "type": "integer" },
@@ -40,6 +40,7 @@
         "aiRecommendationsEnabled": { "type": "boolean" },
         "aiShareHabits": { "type": "boolean" },
         "aiShareStats": { "type": "boolean" },
+        "aiConsentAccepted": { "type": "boolean" },
         "habitRemindersEnabled": { "type": "boolean" },
         "taskRemindersEnabled": { "type": "boolean" },
         "socialNotificationsEnabled": { "type": "boolean" },
@@ -92,7 +93,7 @@
         "reduceGoal": { "type": "boolean" },
         "difficulty": { "type": "string", "enum": ["EASY", "MEDIUM", "HARD"] },
         "priority": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH"] },
-        "visibility": { "type": "string", "enum": ["PRIVATE", "FRIENDS", "PUBLIC"] },
+        "visibility": { "type": "string", "enum": ["PRIVATE", "FRIENDS", "GROUPS", "COLLEGE", "PUBLIC"] },
         "startMinuteOfDay": { "type": "integer" },
         "endMinuteOfDay": { "type": "integer" },
         "habitType": { "type": "string", "enum": ["YES_NO", "MEASURABLE"] },
@@ -387,6 +388,40 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorId", "actorEmail", "action", "targetType", "targetId", "details", "createdAt"]
+    },
+    "PrivateAcademicProfile": {
+      "title": "PrivateAcademicProfile",
+      "description": "Owner/admin-only academic and personal goal fields isolated from public user profiles.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "collegeName": { "type": "string" },
+        "department": { "type": "string" },
+        "hostel": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "goals": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Server-written public leaderboard projection containing no academic PII or habit history.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "avatarColorHex": { "type": "string" },
+        "avatarIcon": { "type": "string" },
+        "xp": { "type": "integer" },
+        "level": { "type": "integer" },
+        "profileVisibility": { "type": "string", "enum": ["PUBLIC", "FRIENDS", "GROUPS", "COLLEGE", "PRIVATE"] },
+        "leaderboardOptIn": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "username", "xp", "level", "profileVisibility", "leaderboardOptIn", "updatedAt"]
     }
   },
   "firestore": {
@@ -465,6 +500,13 @@
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable admin audit log."
+    },
+    "/leaderboards/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Server-maintained non-PII public leaderboard projection."
+    },
+    "/group_links/{pairId}": {
+      "description": "Server-managed deterministic pair index for GROUPS visibility enforcement."
     }
   }
 }

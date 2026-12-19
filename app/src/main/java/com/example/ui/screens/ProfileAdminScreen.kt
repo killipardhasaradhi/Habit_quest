@@ -96,6 +96,7 @@ fun ProfileAdminScreen(
     onOpenSystemSettings: () -> Unit,
     adminConsoleState: UiState<AdminConsoleData>,
     exportedJson: String?,
+    isOnline: Boolean = true,
     isUploadingPhoto: Boolean = false,
     isDeletingAccount: Boolean = false,
     onHideAppChrome: (Boolean) -> Unit = {},
@@ -165,6 +166,7 @@ fun ProfileAdminScreen(
                 data = data,
                 viewModel = viewModel,
                 exportedJson = exportedJson,
+                isOnline = isOnline,
                 isDeletingAccount = isDeletingAccount,
                 onBack = { destination = ProfileDestination.HUB }
             )

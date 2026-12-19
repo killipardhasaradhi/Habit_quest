@@ -47,6 +47,61 @@ class AiCoachRepository {
             "unavailable", "overloaded", "high demand", "resource exhausted",
             "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
         )
+        private val EMAIL_REGEX = Regex("[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}")
+        private val TOKEN_LIKE_REGEX = Regex("(?:AIza[0-9A-Za-z_-]{20,}|eyJ[a-zA-Z0-9_-]{10,}\\.[a-zA-Z0-9_-]{10,}|Bearer\\s+\\S+|password\\s*[:=]\\s*\\S+)", RegexOption.IGNORE_CASE)
+
+        fun sanitizeFocusInput(raw: String): String {
+            return raw.trim()
+                .replace(EMAIL_REGEX, "[redacted-email]")
+                .replace(TOKEN_LIKE_REGEX, "[redacted-secret]")
+                .take(160)
+        }
+
+        fun buildSanitizedPrompt(
+            profile: UserProfile?,
+            privateSettings: PrivateAccountSettings?,
+            habits: List<HabitItem>,
+            completionRatePercent: Int,
+            focusAreaOverride: String
+        ): String? {
+            if (privateSettings == null || !privateSettings.aiRecommendationsEnabled || !privateSettings.aiConsentAccepted) {
+                return null
+            }
+
+            val shareHabits = privateSettings.aiShareHabits
+            val shareStats = privateSettings.aiShareStats
+            val safeFocus = sanitizeFocusInput(focusAreaOverride).ifBlank { "Balanced student schedule" }
+
+            // Only include goals and habit titles when the user explicitly enabled habit sharing.
+            val goalsText = if (shareHabits) {
+                profile?.goals?.takeIf { it.isNotEmpty() }?.joinToString(", ") { sanitizeFocusInput(it) }
+                    ?: "Balanced study routine"
+            } else {
+                "Not shared per user privacy preference"
+            }
+            val sharedHabitsText = if (shareHabits && habits.isNotEmpty()) {
+                habits.filter { !it.archived }.take(8).joinToString("; ") {
+                    "${sanitizeFocusInput(it.title)} (${it.targetValue} ${it.unit}, streak ${it.currentStreak})"
+                }
+            } else {
+                "Not shared per user privacy preference"
+            }
+            val statsText = if (shareStats) {
+                "Completion rate: ${completionRatePercent.coerceIn(0, 100)}%, Level: ${profile?.level ?: 1}"
+            } else {
+                "Not shared per user privacy preference"
+            }
+
+            return """
+                You are a concise, supportive student habit coach inside the HabitQuest platform.
+                Respect student wellbeing: never suggest overwhelming targets, keep units explicit (minutes, pages, questions, glasses, sessions).
+                Student goals: $goalsText
+                Requested focus area: $safeFocus
+                Current habits: $sharedHabitsText
+                Progress summary: $statsText
+                Recommend 3 realistic, measurable habits tailored to a university/college student that complement (not duplicate) existing habits, each with a practical start hour and duration.
+            """.trimIndent()
+        }
     }
 
     private val recommendationSchema = Schema.obj(
@@ -142,35 +197,15 @@ class AiCoachRepository {
         completionRatePercent: Int,
         focusAreaOverride: String
     ): Result<AiCoachRecommendationResult> {
-        if (privateSettings != null && !privateSettings.aiRecommendationsEnabled) {
-            return Result.failure(
-                IllegalStateException("AI Habit Recommendations are turned off in your Privacy Settings.")
-            )
-        }
-
-        val goalsText = profile?.goals?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Study, Fitness, Reading"
-        val sharedHabitsText = if (privateSettings?.aiShareHabits != false && habits.isNotEmpty()) {
-            habits.filter { !it.archived }.take(8).joinToString("; ") {
-                "${it.title} (${it.targetValue} ${it.unit}, streak ${it.currentStreak})"
-            }
-        } else {
-            "Not shared per user privacy preference"
-        }
-        val statsText = if (privateSettings?.aiShareStats != false) {
-            "Completion rate: $completionRatePercent%, Level: ${profile?.level ?: 1}"
-        } else {
-            "Not shared per user privacy preference"
-        }
-
-        val prompt = """
-            You are a concise, supportive student habit coach inside the HabitQuest platform.
-            Respect student wellbeing: never suggest overwhelming targets, keep units explicit (minutes, pages, questions, glasses, sessions).
-            Student goals: $goalsText
-            Requested focus area: ${focusAreaOverride.ifBlank { "Balanced student schedule" }}
-            Current habits: $sharedHabitsText
-            Progress summary: $statsText
-            Recommend 3 realistic, measurable habits tailored to a university/college student that complement (not duplicate) existing habits, each with a practical start hour and duration.
-        """.trimIndent()
+        val prompt = buildSanitizedPrompt(
+            profile = profile,
+            privateSettings = privateSettings,
+            habits = habits,
+            completionRatePercent = completionRatePercent,
+            focusAreaOverride = focusAreaOverride
+        ) ?: return Result.failure(
+            IllegalStateException("Enable AI Habit Coach and accept data-sharing consent in Privacy Settings first.")
+        )
 
         return try {
             val rawJson = runWithFallback { model ->

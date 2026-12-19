@@ -131,18 +131,28 @@ object ReminderEngine {
         )
     }
 
+    fun stableRequestCode(itemId: String): Int = itemId.hashCode() and 0x7fffffff
+
     fun cancelReminder(context: Context, itemId: String) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val intent = Intent(context, ReminderReceiver::class.java)
-        val pi = PendingIntent.getBroadcast(
-            context,
-            itemId.hashCode(),
-            intent,
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (pi != null) {
-            alarmManager.cancel(pi)
-            pi.cancel()
+        val stableCode = stableRequestCode(itemId)
+        val codesToCancel = if (stableCode != itemId.hashCode()) {
+            listOf(stableCode, itemId.hashCode())
+        } else {
+            listOf(stableCode)
+        }
+        codesToCancel.forEach { requestCode ->
+            val pi = PendingIntent.getBroadcast(
+                context,
+                requestCode,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pi != null) {
+                alarmManager.cancel(pi)
+                pi.cancel()
+            }
         }
     }
 
@@ -311,7 +321,7 @@ object ReminderEngine {
         }
         return PendingIntent.getBroadcast(
             context,
-            schedule.itemId.hashCode(),
+            stableRequestCode(schedule.itemId),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -340,14 +350,21 @@ class ReminderReceiver : BroadcastReceiver() {
         val kind = ReminderKind.entries.firstOrNull { it.name == kindRaw } ?: ReminderKind.HABIT
         val title = intent.getStringExtra(ReminderEngine.EXTRA_TITLE).orEmpty().ifBlank { "HabitQuest Reminder" }
         val body = intent.getStringExtra(ReminderEngine.EXTRA_BODY).orEmpty().ifBlank { "Time to check in on your progress." }
-        val hour = intent.getIntExtra(ReminderEngine.EXTRA_HOUR, 8)
-        val minute = intent.getIntExtra(ReminderEngine.EXTRA_MINUTE, 0)
 
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val prefs = PreferencesManager(context.applicationContext)
                 val cfg = prefs.getReminderRuntimeConfigSnapshot()
+                val existing = if (kind == ReminderKind.HABIT) {
+                    prefs.getReminderSchedulesSnapshot().firstOrNull { it.itemId == itemId }
+                } else {
+                    null
+                }
+                if (kind == ReminderKind.HABIT && existing != null && !existing.enabled) {
+                    return@launch
+                }
+
                 val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
                 val inQuietHours = ReminderEngine.isWithinQuietHours(currentHour, cfg.quietHoursStart, cfg.quietHoursEnd)
 
@@ -365,22 +382,23 @@ class ReminderReceiver : BroadcastReceiver() {
                         ReminderKind.HABIT -> "Habit Reminder"
                         ReminderKind.TASK -> "Deadline Alert"
                     }
+                    val resolvedTitle = existing?.title?.takeIf { it.isNotBlank() } ?: title
+                    val resolvedBody = existing?.subtitle?.takeIf { it.isNotBlank() } ?: body
                     ReminderEngine.postNotification(
                         context = context.applicationContext,
-                        notificationId = itemId.hashCode(),
+                        notificationId = ReminderEngine.stableRequestCode(itemId),
                         channelId = channelId,
-                        title = "$prefix: $title",
-                        body = body
+                        title = "$prefix: $resolvedTitle",
+                        body = resolvedBody
                     )
                 }
 
-                // Reschedule repeating daily reminders for Habits
+                // Always reschedule using the latest saved schedule so edited times are preserved
                 if (kind == ReminderKind.HABIT) {
-                    val existing = prefs.getReminderSchedulesSnapshot().firstOrNull { it.itemId == itemId }
                     if (existing != null && existing.enabled) {
                         ReminderEngine.scheduleReminder(
                             context.applicationContext,
-                            existing.copy(hour = hour, minute = minute)
+                            existing
                         )
                     }
                 } else {
@@ -395,7 +413,8 @@ class ReminderReceiver : BroadcastReceiver() {
 
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val action = intent.action ?: return
+        if (action !in RESCHEDULE_ACTIONS) return
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -408,5 +427,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
+    }
+
+    companion object {
+        private val RESCHEDULE_ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED
+        )
     }
 }

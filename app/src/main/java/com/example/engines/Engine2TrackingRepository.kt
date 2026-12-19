@@ -803,4 +803,72 @@ class Engine2TrackingRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun undoHabitCheckIn(
+        habit: HabitItem,
+        dateKey: String,
+        previousCheckIn: HabitCheckIn?,
+        allCheckIns: List<HabitCheckIn>
+    ): Result<Unit> {
+        val checkInId = "${habit.id}_$dateKey"
+        val path = "users/${auth.currentUser?.uid ?: "unauth"}/checkins/$checkInId"
+        return try {
+            val uid = requireUserId()
+            val checkInRef = db.collection("users").document(uid).collection("checkins").document(checkInId)
+            val byDate = allCheckIns
+                .filter { it.habitId == habit.id }
+                .associateBy { it.dateKey }
+                .toMutableMap()
+
+            if (previousCheckIn == null) {
+                checkInRef.delete().await()
+                byDate.remove(dateKey)
+            } else {
+                val remoteSnap = runCatching { checkInRef.get().await() }.getOrNull()
+                val currentEditCount = remoteSnap?.getLong("editCount") ?: previousCheckIn.editCount
+                if (remoteSnap == null || !remoteSnap.exists()) {
+                    val payload = mapOf(
+                        "userId" to uid,
+                        "habitId" to habit.id,
+                        "dateKey" to dateKey,
+                        "loggedValue" to previousCheckIn.loggedValue,
+                        "targetValue" to habit.targetValue,
+                        "status" to previousCheckIn.status,
+                        "editCount" to 0L,
+                        "lastEditNote" to "Reverted",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    checkInRef.set(payload).await()
+                } else {
+                    val updateMap = mapOf(
+                        "loggedValue" to previousCheckIn.loggedValue,
+                        "targetValue" to habit.targetValue,
+                        "status" to previousCheckIn.status,
+                        "editCount" to (currentEditCount + 1L),
+                        "lastEditNote" to "Reverted",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    checkInRef.update(updateMap).await()
+                }
+                byDate[dateKey] = previousCheckIn
+            }
+
+            val (newStreak, bestStreak) = computeStreak(habit, byDate)
+            db.collection("users").document(uid).collection("habits").document(habit.id)
+                .update(
+                    mapOf(
+                        "currentStreak" to newStreak,
+                        "bestStreak" to bestStreak,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
 }

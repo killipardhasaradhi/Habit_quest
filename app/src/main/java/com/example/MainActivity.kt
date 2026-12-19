@@ -77,8 +77,10 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -391,6 +393,7 @@ private fun AuthenticatedWorkspace(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val undoBannerEvent by viewModel.undoBannerEvent.collectAsStateWithLifecycle()
     val celebrationEvent by viewModel.celebrationEvent.collectAsStateWithLifecycle()
     val studentSearchResults by viewModel.studentSearchResults.collectAsStateWithLifecycle()
     val isSearchingStudents by viewModel.isSearchingStudents.collectAsStateWithLifecycle()
@@ -435,8 +438,26 @@ private fun AuthenticatedWorkspace(
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(msg)
             viewModel.clearSnackbar()
+        }
+    }
+
+    LaunchedEffect(undoBannerEvent?.id) {
+        undoBannerEvent?.let { event ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result = snackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = "Undo",
+                withDismissAction = false,
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.performUndo(event)
+            } else {
+                viewModel.clearUndoBanner()
+            }
         }
     }
 
@@ -773,6 +794,7 @@ private fun AuthenticatedWorkspace(
                                                 openCoachTabTrigger = openCoachTabTrigger,
                                                 adminConsoleState = adminConsoleState,
                                                 exportedJson = exportedJson,
+                                                isOnline = isOnline,
                                                 isUploadingPhoto = isUploadingPhoto,
                                                 isDeletingAccount = isDeletingAccount,
                                                 showAddTaskComposer = showAddTaskComposer,
@@ -824,6 +846,7 @@ private fun DestinationBody(
     openCoachTabTrigger: Int,
     adminConsoleState: UiState<com.example.ui.AdminConsoleData>,
     exportedJson: String?,
+    isOnline: Boolean,
     isUploadingPhoto: Boolean,
     isDeletingAccount: Boolean,
     showAddTaskComposer: Boolean,
@@ -892,6 +915,7 @@ private fun DestinationBody(
                 onOpenSystemSettings = onOpenSystemSettings,
                 adminConsoleState = adminConsoleState,
                 exportedJson = exportedJson,
+                isOnline = isOnline,
                 isUploadingPhoto = isUploadingPhoto,
                 isDeletingAccount = isDeletingAccount,
                 onHideAppChrome = onHideAppChrome,

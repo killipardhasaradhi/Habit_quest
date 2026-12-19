@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -10,6 +14,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,12 +45,15 @@ import com.example.ui.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,9 +63,14 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -77,6 +91,8 @@ import com.example.engines.Engine2TrackingRepository
 import com.example.engines.Engine2TrackingRepository.Companion.HabitWindowPhase
 import com.example.ui.HabitQuestDashboardData
 import com.example.ui.HabitQuestViewModel
+import com.example.ui.OnboardingHabitTemplate
+import com.example.ui.OnboardingTimeWindow
 import com.example.ui.components.HeroProgressBanner
 import com.example.ui.components.PermissionPromptBanner
 import com.example.ui.components.WeekStripCalendar
@@ -118,6 +134,7 @@ fun TodayScreen(
     onQuickAddHabit: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
+    val onboardingCompleted by viewModel.onboardingCompleted.collectAsStateWithLifecycle()
     var selectedDateKey by remember { mutableStateOf(data.todayDateKey) }
     var lastKnownTodayKey by remember { mutableStateOf(data.todayDateKey) }
     LaunchedEffect(data.todayDateKey) {
@@ -411,11 +428,24 @@ fun TodayScreen(
             }
 
             if (data.activeHabits.isEmpty()) {
-                item(key = "habits_empty_new_account") {
-                    NewAccountHabitsPromptCard(
-                        onCreateHabit = onQuickAddHabit,
-                        onAskAiCoach = onOpenAiCoach
-                    )
+                if (!onboardingCompleted) {
+                    item(key = "quick_start_onboarding") {
+                        QuickStartOnboardingCard(
+                            onCompleteOnboarding = { templates, window, enableReminders ->
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.completeOnboarding(templates, window, enableReminders)
+                            },
+                            onSkip = { viewModel.skipOnboarding() },
+                            onCustomHabit = onQuickAddHabit
+                        )
+                    }
+                } else {
+                    item(key = "habits_empty_new_account") {
+                        NewAccountHabitsPromptCard(
+                            onCreateHabit = onQuickAddHabit,
+                            onAskAiCoach = onOpenAiCoach
+                        )
+                    }
                 }
             } else if (scheduledHabits.isEmpty()) {
                 item(key = "habits_empty_today") {
@@ -696,6 +726,20 @@ private fun ActiveHabitSpotlightCard(
     val startsInMillis = (window.startMillis - nowMillis).coerceAtLeast(0L)
     val percentComplete = (rawProgress * 100f).toInt().coerceIn(0, 100)
 
+    val liveGlowColor = MaterialTheme.colorScheme.primary
+    val pulseAlpha = if (isLive) {
+        val transition = rememberInfiniteTransition(label = "liveHabitPulse")
+        transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(950, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "liveHabitDotAlpha"
+        ).value
+    } else 1f
+
     Surface(
         shape = CardShape,
         color = MaterialTheme.colorScheme.surface,
@@ -708,7 +752,23 @@ private fun ActiveHabitSpotlightCard(
             .testTag("active_habit_spotlight_${habit.id}")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .then(
+                    if (isLive) {
+                        Modifier.drawBehind {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(liveGlowColor.copy(alpha = 0.13f), Color.Transparent),
+                                    center = Offset(size.width * 0.12f, size.height * 0.15f),
+                                    radius = size.width * 0.58f
+                                ),
+                                center = Offset(size.width * 0.12f, size.height * 0.15f),
+                                radius = size.width * 0.58f
+                            )
+                        }
+                    } else Modifier
+                )
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -730,11 +790,20 @@ private fun ActiveHabitSpotlightCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Schedule,
-                            contentDescription = null,
-                            modifier = Modifier.size(13.dp)
-                        )
+                        if (isLive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(liveGlowColor.copy(alpha = pulseAlpha))
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                         Text(
                             text = if (isLive) "LIVE · ${habit.category.uppercase(Locale.US)}" else "NEXT · ${habit.category.uppercase(Locale.US)}",
                             style = MaterialTheme.typography.labelSmall,
@@ -982,16 +1051,29 @@ private fun ConfirmHabitWindowCard(
     val deadlineMillis = window.endMillis + Engine2TrackingRepository.CONFIRMATION_WINDOW_MILLIS
     val confirmRemaining = (deadlineMillis - nowMillis).coerceAtLeast(0L)
 
+    val confirmGlow = MaterialTheme.colorScheme.secondary
     Surface(
         shape = CardShape,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+        border = BorderStroke(1.dp, confirmGlow),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("confirm_habit_card_${habit.id}")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(confirmGlow.copy(alpha = 0.11f), Color.Transparent),
+                            center = Offset(size.width * 0.12f, size.height * 0.15f),
+                            radius = size.width * 0.55f
+                        ),
+                        center = Offset(size.width * 0.12f, size.height * 0.15f),
+                        radius = size.width * 0.55f
+                    )
+                }
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -1137,6 +1219,210 @@ private fun NewAccountHabitsPromptCard(
                     Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Habit Coach", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QuickStartOnboardingCard(
+    onCompleteOnboarding: (List<OnboardingHabitTemplate>, OnboardingTimeWindow, Boolean) -> Unit,
+    onSkip: () -> Unit,
+    onCustomHabit: () -> Unit
+) {
+    val starters = remember { OnboardingHabitTemplate.starters() }
+    var selectedIds by remember { mutableStateOf(setOf("study", "move")) }
+    var selectedWindow by remember { mutableStateOf(OnboardingTimeWindow.MORNING) }
+    var enableReminders by remember { mutableStateOf(true) }
+
+    Surface(
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("quick_start_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Quick Start",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Pick up to 3 habits and when you usually do them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    onClick = onSkip,
+                    shape = ControlShape,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("quick_start_skip_button")
+                ) {
+                    Text("Skip", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                starters.forEach { template ->
+                    val isSelected = template.id in selectedIds
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = {
+                            selectedIds = if (isSelected) {
+                                selectedIds - template.id
+                            } else if (selectedIds.size < 3) {
+                                selectedIds + template.id
+                            } else {
+                                selectedIds
+                            }
+                        },
+                        label = {
+                            Text(
+                                text = template.title,
+                                maxLines = 1,
+                                softWrap = false,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        },
+                        leadingIcon = if (isSelected) {
+                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            selectedLabelColor = MaterialTheme.colorScheme.primary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("quick_start_template_${template.id}")
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Preferred Time",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OnboardingTimeWindow.entries.forEach { window ->
+                        val isSelected = selectedWindow == window
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { selectedWindow = window },
+                            label = {
+                                Text(
+                                    text = window.label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("quick_start_window_${window.name.lowercase()}")
+                        )
+                    }
+                }
+                Text(
+                    text = selectedWindow.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (!selectedWindow.anytime) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Notifications,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Daily reminder",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Switch(
+                        checked = enableReminders,
+                        onCheckedChange = { enableReminders = it }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val submitInteraction = remember { MutableInteractionSource() }
+                val selectedList = starters.filter { it.id in selectedIds }
+                Button(
+                    onClick = { onCompleteOnboarding(selectedList, selectedWindow, enableReminders) },
+                    enabled = selectedList.isNotEmpty(),
+                    interactionSource = submitInteraction,
+                    shape = ControlShape,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .pressScale(submitInteraction)
+                        .testTag("quick_start_submit_button")
+                ) {
+                    Text(
+                        text = if (selectedList.isEmpty()) "Pick a habit" else "Start Routine (${selectedList.size})",
+                        maxLines = 1,
+                        softWrap = false,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                OutlinedButton(
+                    onClick = onCustomHabit,
+                    shape = ControlShape,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("quick_start_custom_button")
+                ) {
+                    Text("Custom", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -1302,6 +1588,20 @@ private fun ActiveTaskSpotlightCard(
         PriorityLevel.LOW -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val liveTaskGlow = MaterialTheme.colorScheme.primary
+    val taskPulseAlpha = if (isLive) {
+        val transition = rememberInfiniteTransition(label = "liveTaskPulse")
+        transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(950, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "liveTaskDotAlpha"
+        ).value
+    } else 1f
+
     Surface(
         shape = CardShape,
         color = MaterialTheme.colorScheme.surface,
@@ -1314,7 +1614,23 @@ private fun ActiveTaskSpotlightCard(
             .testTag("active_task_spotlight_${task.id}")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .then(
+                    if (isLive) {
+                        Modifier.drawBehind {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(liveTaskGlow.copy(alpha = 0.13f), Color.Transparent),
+                                    center = Offset(size.width * 0.12f, size.height * 0.15f),
+                                    radius = size.width * 0.58f
+                                ),
+                                center = Offset(size.width * 0.12f, size.height * 0.15f),
+                                radius = size.width * 0.58f
+                            )
+                        }
+                    } else Modifier
+                )
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
@@ -1336,11 +1652,20 @@ private fun ActiveTaskSpotlightCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.TaskAlt,
-                            contentDescription = null,
-                            modifier = Modifier.size(13.dp)
-                        )
+                        if (isLive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(liveTaskGlow.copy(alpha = taskPulseAlpha))
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.TaskAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                         Text(
                             text = if (isLive) "LIVE · TASK" else "NEXT · TASK",
                             style = MaterialTheme.typography.labelSmall,
@@ -1360,29 +1685,35 @@ private fun ActiveTaskSpotlightCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    shadowElevation = 4.dp,
-                    border = BorderStroke(
-                        width = 1.5.dp,
-                        color = if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    ),
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(48.dp)
+                        .clip(ControlShape)
                         .bounceClick(pressedScale = 0.94f, onClick = onToggleComplete)
                         .testTag("spotlight_task_checkbox_${task.id}")
                 ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        if (task.completed) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = "Completed",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(
+                            width = 1.5.dp,
+                            color = if (task.completed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            if (task.completed) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Completed",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1478,11 +1809,12 @@ private fun ActiveTaskSpotlightCard(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(ControlShape)
                                 .bounceClick(pressedScale = 0.97f) {
                                     onToggleSubtask(sub)
                                 }
-                                .padding(vertical = 6.dp, horizontal = 4.dp)
+                                .padding(vertical = 8.dp, horizontal = 6.dp)
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(6.dp),
@@ -1530,16 +1862,29 @@ private fun ConfirmTaskWindowCard(
     val deadlineMillis = window.endMillis + Engine2TrackingRepository.CONFIRMATION_WINDOW_MILLIS
     val confirmRemaining = (deadlineMillis - nowMillis).coerceAtLeast(0L)
 
+    val confirmTaskGlow = MaterialTheme.colorScheme.secondary
     Surface(
         shape = CardShape,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+        border = BorderStroke(1.dp, confirmTaskGlow),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("confirm_task_card_${task.id}")
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(confirmTaskGlow.copy(alpha = 0.11f), Color.Transparent),
+                            center = Offset(size.width * 0.12f, size.height * 0.15f),
+                            radius = size.width * 0.55f
+                        ),
+                        center = Offset(size.width * 0.12f, size.height * 0.15f),
+                        radius = size.width * 0.55f
+                    )
+                }
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(

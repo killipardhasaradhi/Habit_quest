@@ -3,6 +3,7 @@ package com.example.engines
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.domain.model.OrganiserRequest
+import com.example.domain.model.PrivateAcademicProfile
 import com.example.domain.model.PrivateAccountSettings
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
@@ -28,16 +29,30 @@ class Engine1IdentityRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
-    companion object {
-        val ADMIN_EMAILS = setOf(
-            "pardhukilli273@gmail.com",
-            "pardhasaradhikilli273@gmail.com"
-        )
-    }
-
     private fun requireUserId(): String =
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google.")
+
+    /**
+     * Trusted admin resolution based strictly on Firebase Auth custom claims
+     * (`admin == true`) or server-managed `/admins/{uid}` registry entry.
+     * Never relies on hardcoded email addresses on the client.
+     */
+    suspend fun isTrustedAdmin(firebaseUser: FirebaseUser? = auth.currentUser): Boolean {
+        val user = firebaseUser ?: return false
+        return try {
+            val tokenResult = runCatching { user.getIdToken(false).await() }.getOrNull()
+            if (tokenResult?.claims?.get("admin") == true) return true
+            val adminSnap = runCatching {
+                db.collection("admins").document(user.uid).get().await()
+            }.getOrNull()
+            adminSnap?.exists() == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun observeProfile(userId: String): Flow<UserProfile?> = flow {
         require(userId.isNotBlank()) { "userId must not be blank" }
@@ -55,11 +70,32 @@ class Engine1IdentityRepository(
                 throw error
             }
             .collect { snap ->
-                emit(
-                    if (snap.exists()) {
-                        snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    } else null
-                )
+                val baseProfile = if (snap.exists()) {
+                    snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } else null
+                if (baseProfile != null && auth.currentUser?.uid == userId) {
+                    val academic = runCatching {
+                        db.collection("users").document(userId)
+                            .collection("private").document("academic")
+                            .get().await()
+                            .toObject(PrivateAcademicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
+                    if (academic != null) {
+                        emit(
+                            baseProfile.copy(
+                                collegeName = academic.collegeName.ifBlank { baseProfile.collegeName },
+                                department = academic.department.ifBlank { baseProfile.department },
+                                hostel = academic.hostel.ifBlank { baseProfile.hostel },
+                                academicYear = academic.academicYear.ifBlank { baseProfile.academicYear },
+                                goals = if (academic.goals.isNotEmpty()) academic.goals else baseProfile.goals
+                            )
+                        )
+                    } else {
+                        emit(baseProfile)
+                    }
+                } else {
+                    emit(baseProfile)
+                }
             }
     }
 
@@ -91,8 +127,6 @@ class Engine1IdentityRepository(
         val uid = firebaseUser.uid
         val profilePath = "users/$uid"
         return try {
-            val email = firebaseUser.email?.trim()?.lowercase().orEmpty()
-            val isAdminAccount = email in ADMIN_EMAILS && firebaseUser.isEmailVerified
             val profileRef = db.collection("users").document(uid)
             val snap = profileRef.get().await()
             if (!snap.exists()) {
@@ -103,6 +137,8 @@ class Engine1IdentityRepository(
                     .ifBlank { "student" }
                     .take(18) + "_" + uid.take(4).lowercase()
 
+                // Privacy-by-default: new accounts start PRIVATE, opted out of leaderboards,
+                // STUDENT role only, and with zero academic/personal PII on the public profile doc.
                 val profileMap = mapOf(
                     "userId" to uid,
                     "displayName" to rawName.take(60),
@@ -111,27 +147,32 @@ class Engine1IdentityRepository(
                     "avatarColorHex" to "#0D9488",
                     "avatarIcon" to "shield",
                     "avatarPhotoBase64" to "",
-                    "collegeName" to "",
-                    "department" to "",
-                    "hostel" to "",
-                    "academicYear" to "",
-                    "goals" to listOf("Study", "Reading", "Fitness"),
-                    "profileVisibility" to VisibilityScope.PUBLIC.name,
-                    "leaderboardOptIn" to true,
+                    "profileVisibility" to VisibilityScope.PRIVATE.name,
+                    "leaderboardOptIn" to false,
                     "xp" to 0L,
                     "level" to 1L,
                     "coins" to 0L,
                     "unlockedItems" to emptyList<String>(),
-                    "role" to if (isAdminAccount) UserRole.ADMIN.name else UserRole.STUDENT.name,
+                    "role" to UserRole.STUDENT.name,
                     "verifiedCollegeId" to "",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 profileRef.set(profileMap).await()
-            } else if (isAdminAccount && snap.getString("role") != UserRole.ADMIN.name) {
-                profileRef.update(
+            }
+
+            val academicRef = profileRef.collection("private").document("academic")
+            val academicSnap = runCatching { academicRef.get().await() }.getOrNull()
+            if (academicSnap != null && !academicSnap.exists()) {
+                academicRef.set(
                     mapOf(
-                        "role" to UserRole.ADMIN.name,
+                        "userId" to uid,
+                        "collegeName" to "",
+                        "department" to "",
+                        "hostel" to "",
+                        "academicYear" to "",
+                        "goals" to listOf("Study", "Reading", "Fitness"),
+                        "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -140,12 +181,14 @@ class Engine1IdentityRepository(
             val privateRef = profileRef.collection("private").document("account")
             val privateSnap = privateRef.get().await()
             if (!privateSnap.exists()) {
+                // Informed opt-in: optional AI data sharing starts disabled until user consents.
                 val privateMap = mapOf(
                     "userId" to uid,
                     "email" to (firebaseUser.email ?: ""),
-                    "aiRecommendationsEnabled" to true,
-                    "aiShareHabits" to true,
-                    "aiShareStats" to true,
+                    "aiRecommendationsEnabled" to false,
+                    "aiShareHabits" to false,
+                    "aiShareStats" to false,
+                    "aiConsentAccepted" to false,
                     "habitRemindersEnabled" to true,
                     "taskRemindersEnabled" to true,
                     "socialNotificationsEnabled" to true,
@@ -187,22 +230,48 @@ class Engine1IdentityRepository(
             require(cleanUsername.length in 3..30) { "Username must be 3-30 letters, numbers, or underscores." }
             require(displayName.trim().length in 1..60) { "Display name must be 1-60 characters." }
 
-            db.collection("users").document(currentUid).update(
+            val userRef = db.collection("users").document(currentUid)
+            // Store only non-academic display/privacy fields on the profile document.
+            userRef.update(
                 mapOf(
                     "displayName" to displayName.trim().take(60),
                     "username" to cleanUsername,
                     "bio" to bio.trim().take(200),
-                    "collegeName" to collegeName.trim().take(80),
-                    "department" to department.trim().take(60),
-                    "hostel" to hostel.trim().take(60),
-                    "academicYear" to academicYear.trim().take(30),
-                    "goals" to goals.take(10),
                     "profileVisibility" to visibility.name,
                     "leaderboardOptIn" to leaderboardOptIn,
                     "avatarColorHex" to avatarColorHex.take(20),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+
+            // Isolate academic and personal goal info in owner/admin-only private/academic doc.
+            val academicRef = userRef.collection("private").document("academic")
+            val academicSnap = runCatching { academicRef.get().await() }.getOrNull()
+            if (academicSnap != null && academicSnap.exists()) {
+                academicRef.update(
+                    mapOf(
+                        "collegeName" to collegeName.trim().take(80),
+                        "department" to department.trim().take(60),
+                        "hostel" to hostel.trim().take(60),
+                        "academicYear" to academicYear.trim().take(30),
+                        "goals" to goals.take(10),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                academicRef.set(
+                    mapOf(
+                        "userId" to currentUid,
+                        "collegeName" to collegeName.trim().take(80),
+                        "department" to department.trim().take(60),
+                        "hostel" to hostel.trim().take(60),
+                        "academicYear" to academicYear.trim().take(30),
+                        "goals" to goals.take(10),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -257,27 +326,30 @@ class Engine1IdentityRepository(
         taskReminders: Boolean,
         socialNotifs: Boolean,
         quietStart: Long,
-        quietEnd: Long
+        quietEnd: Long,
+        aiConsentAccepted: Boolean? = null
     ): Result<Unit> {
         val uid = auth.currentUser?.uid
         val path = "users/${uid ?: "unauthenticated"}/private/account"
         return try {
             val currentUid = requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "aiRecommendationsEnabled" to aiEnabled,
+                "aiShareHabits" to aiShareHabits,
+                "aiShareStats" to aiShareStats,
+                "habitRemindersEnabled" to habitReminders,
+                "taskRemindersEnabled" to taskReminders,
+                "socialNotificationsEnabled" to socialNotifs,
+                "quietHoursStart" to quietStart.coerceIn(0L, 23L),
+                "quietHoursEnd" to quietEnd.coerceIn(0L, 23L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (aiConsentAccepted != null) {
+                updates["aiConsentAccepted"] = aiConsentAccepted
+            }
             db.collection("users").document(currentUid)
                 .collection("private").document("account")
-                .update(
-                    mapOf(
-                        "aiRecommendationsEnabled" to aiEnabled,
-                        "aiShareHabits" to aiShareHabits,
-                        "aiShareStats" to aiShareStats,
-                        "habitRemindersEnabled" to habitReminders,
-                        "taskRemindersEnabled" to taskReminders,
-                        "socialNotificationsEnabled" to socialNotifs,
-                        "quietHoursStart" to quietStart.coerceIn(0L, 23L),
-                        "quietHoursEnd" to quietEnd.coerceIn(0L, 23L),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                .update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -322,8 +394,7 @@ class Engine1IdentityRepository(
                 .filter {
                     q.isBlank() ||
                         it.username.lowercase().contains(q) ||
-                        it.displayName.lowercase().contains(q) ||
-                        it.collegeName.lowercase().contains(q)
+                        it.displayName.lowercase().contains(q)
                 }
             Result.success(results)
         } catch (e: CancellationException) {

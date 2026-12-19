@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import com.example.ui.icons.filled.Schedule
 import com.example.ui.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -35,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,7 +74,16 @@ fun HabitCoachTabContent(
     var selectedFocus by remember { mutableStateOf("Study & Exams") }
     var customGoal by remember { mutableStateOf("") }
     val addedTitles = remember { mutableStateListOf<String>() }
-    val aiAllowed = data.privateSettings?.aiRecommendationsEnabled != false
+    val aiAllowed = data.privateSettings?.let {
+        it.aiRecommendationsEnabled && it.aiConsentAccepted
+    } == true
+    var showConsentDialog by remember { mutableStateOf(false) }
+    var consentShareHabits by remember(data.privateSettings?.aiShareHabits) {
+        mutableStateOf(data.privateSettings?.aiShareHabits ?: false)
+    }
+    var consentShareStats by remember(data.privateSettings?.aiShareStats) {
+        mutableStateOf(data.privateSettings?.aiShareStats ?: false)
+    }
     val activeTitles = remember(data.activeHabits) {
         data.activeHabits.map { it.title.trim().lowercase() }.toSet()
     }
@@ -180,6 +191,43 @@ fun HabitCoachTabContent(
                             .fillMaxWidth()
                             .testTag("ai_coach_custom_goal_input")
                     )
+
+                    Surface(
+                        shape = ControlShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = if (aiAllowed) {
+                                    "Only your chosen focus prompt" +
+                                        (if (data.privateSettings?.aiShareHabits == true) ", active habit titles & goals" else "") +
+                                        (if (data.privateSettings?.aiShareStats == true) ", and completion rate/level" else "") +
+                                        " are sent to the AI coach. Emails, college details, passwords, and tokens are never shared."
+                                } else {
+                                    "AI Habit Coach is off until you review and accept data sharing. No personal habit data is sent without your consent."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (!aiAllowed) {
+                                FilledTonalButton(
+                                    onClick = { showConsentDialog = true },
+                                    shape = ControlShape,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("ai_coach_consent_button")
+                                ) {
+                                    Text("Review & Enable Habit Coach", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
 
                     val generateInteraction = remember { MutableInteractionSource() }
                     Button(
@@ -304,6 +352,76 @@ fun HabitCoachTabContent(
 
             else -> Unit
         }
+    }
+
+    if (showConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showConsentDialog = false },
+            title = { Text("Enable AI Habit Coach") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "When you tap Generate Habits, your focus prompt is sent to our AI service to suggest study habits. Your email, college, hostel, passwords, and login tokens are never sent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Share active habit titles & goals",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = consentShareHabits,
+                            onCheckedChange = { consentShareHabits = it }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Share completion rate & level",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = consentShareStats,
+                            onCheckedChange = { consentShareStats = it }
+                        )
+                    }
+                    Text(
+                        text = "You can turn this off anytime in Profile -> Reminders & Privacy.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConsentDialog = false
+                        viewModel.acceptAiCoachConsent(
+                            shareHabits = consentShareHabits,
+                            shareStats = consentShareStats
+                        )
+                    },
+                    modifier = Modifier.testTag("ai_consent_confirm_button")
+                ) {
+                    Text("I Agree")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConsentDialog = false }) {
+                    Text("Not Now")
+                }
+            }
+        )
     }
 }
 

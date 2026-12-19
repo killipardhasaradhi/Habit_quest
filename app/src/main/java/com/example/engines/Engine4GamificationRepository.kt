@@ -1,12 +1,14 @@
 package com.example.engines
 
+import com.example.core.FirebaseTrustedBackendClient
 import com.example.core.OperationType
+import com.example.core.TrustedBackendClient
 import com.example.core.handleFirestoreError
 import com.example.domain.model.AuditLog
+import com.example.domain.model.LeaderboardEntry
 import com.example.domain.model.ModerationReport
 import com.example.domain.model.NotificationItem
 import com.example.domain.model.OrganiserRequest
-import com.example.domain.model.PlatformCatalogs
 import com.example.domain.model.RewardRedemption
 import com.example.domain.model.UserProfile
 import com.example.domain.model.VirtualRewardItem
@@ -37,7 +39,8 @@ data class XpAwardResult(
 
 class Engine4GamificationRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val trustedBackend: TrustedBackendClient = FirebaseTrustedBackendClient()
 ) {
     private fun requireUserId(): String =
         auth.currentUser?.uid
@@ -88,10 +91,15 @@ class Engine4GamificationRepository(
             }
     }
 
+    /**
+     * Reads strictly from the server-written non-PII `/leaderboards` projection
+     * so private academic details, goals, and habit history are never exposed.
+     */
     fun observePublicLeaderboard(): Flow<List<UserProfile>> = flow {
-        val path = "users"
-        db.collection("users")
+        val path = "leaderboards"
+        db.collection("leaderboards")
             .whereEqualTo("profileVisibility", VisibilityScope.PUBLIC.name)
+            .whereEqualTo("leaderboardOptIn", true)
             .limit(50)
             .snapshots()
             .catch { error ->
@@ -101,18 +109,32 @@ class Engine4GamificationRepository(
                 throw error
             }
             .collect { snap ->
-                val ranked = snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    .filter { it.leaderboardOptIn }
+                val ranked = snap.toObjects(LeaderboardEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     .sortedByDescending { it.xp }
+                    .map { entry ->
+                        UserProfile(
+                            id = entry.id.ifBlank { entry.userId },
+                            userId = entry.userId,
+                            displayName = entry.displayName,
+                            username = entry.username,
+                            avatarColorHex = entry.avatarColorHex,
+                            avatarIcon = entry.avatarIcon,
+                            profileVisibility = entry.profileVisibility,
+                            leaderboardOptIn = entry.leaderboardOptIn,
+                            xp = entry.xp,
+                            level = entry.level
+                        )
+                    }
                 emit(ranked)
             }
     }
 
     /**
-     * Rules 4 & 13 + GAM-17 & GAM-18:
-     * Deterministic ledger doc ID `{sourceType}_{sourceId}` guarantees an activity awards XP ONLY ONCE,
-     * even if it contributes to multiple challenges or syncs from offline cache.
+     * Delegates XP & coin awards exclusively to the trusted `awardActivityXp` Cloud Function.
+     * Client-supplied `requestedXp`, `requestedCoins`, `description`, and `todayEarnedXp` are
+     * intentionally ignored; the server computes authoritative rewards transactionally.
      */
+    @Suppress("UNUSED_PARAMETER")
     suspend fun awardXpOnce(
         currentProfile: UserProfile,
         sourceType: XpSourceType,
@@ -123,143 +145,51 @@ class Engine4GamificationRepository(
         todayEarnedXp: Long
     ): Result<XpAwardResult> {
         val sanitizedSourceId = sourceId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
-        val entryId = "${sourceType.name}_$sanitizedSourceId".take(120)
-        val path = "users/${auth.currentUser?.uid ?: "unauth"}/xp_ledger/$entryId"
         return try {
-            val uid = requireUserId()
-            val ledgerRef = db.collection("users").document(uid)
-                .collection("xp_ledger").document(entryId)
-            val existing = ledgerRef.get().await()
-            if (existing.exists()) {
-                return Result.success(
-                    XpAwardResult(
-                        awarded = false,
-                        xpAdded = 0L,
-                        coinsAdded = 0L,
-                        newLevel = currentProfile.level,
-                        reason = "Already rewarded for this activity (duplicate XP prevented)."
-                    )
-                )
-            }
-
-            val remainingCap = (PlatformCatalogs.DAILY_XP_CAP - todayEarnedXp).coerceAtLeast(0L)
-            val xpToAward = requestedXp.coerceAtMost(remainingCap).coerceIn(0L, 500L)
-            val coinsToAward = if (xpToAward > 0L) requestedCoins.coerceIn(0L, 500L) else 0L
-
-            if (xpToAward == 0L && coinsToAward == 0L) {
-                return Result.success(
-                    XpAwardResult(
-                        awarded = false,
-                        xpAdded = 0L,
-                        coinsAdded = 0L,
-                        newLevel = currentProfile.level,
-                        reason = "Daily XP cap (${PlatformCatalogs.DAILY_XP_CAP} XP) reached for today."
-                    )
-                )
-            }
-
-            ledgerRef.set(
-                mapOf(
-                    "userId" to uid,
-                    "sourceType" to sourceType.name,
-                    "sourceId" to sanitizedSourceId.take(160),
-                    "description" to description.take(200),
-                    "xpDelta" to xpToAward,
-                    "coinDelta" to coinsToAward,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-
-            val userRef = db.collection("users").document(uid)
-            val freshSnap = runCatching { userRef.get().await() }.getOrNull()
-            val baseXp = (freshSnap?.getLong("xp") ?: currentProfile.xp).coerceAtLeast(currentProfile.xp)
-            val baseLevel = (freshSnap?.getLong("level") ?: currentProfile.level).coerceAtLeast(currentProfile.level)
-            val baseCoins = (freshSnap?.getLong("coins") ?: currentProfile.coins).coerceAtLeast(currentProfile.coins)
-
-            val newXp = baseXp + xpToAward
-            val newLevel = PlatformCatalogs.levelForXp(newXp)
-            val newCoins = baseCoins + coinsToAward
-
-            userRef.update(
-                mapOf(
-                    "xp" to newXp,
-                    "level" to newLevel,
-                    "coins" to newCoins,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-
-            if (newLevel > baseLevel) {
+            requireUserId()
+            val response = trustedBackend.awardActivityXp(
+                sourceType = sourceType.name,
+                sourceId = sanitizedSourceId
+            ).getOrThrow()
+            if (response.awarded && response.newLevel > currentProfile.level) {
                 addNotification(
-                    title = "Level Up! Level $newLevel",
-                    body = "You reached Level $newLevel with $newXp XP.",
+                    title = "Level Up! Level ${response.newLevel}",
+                    body = "You reached Level ${response.newLevel}.",
                     type = "ACHIEVEMENT"
                 )
             }
-
             Result.success(
                 XpAwardResult(
-                    awarded = true,
-                    xpAdded = xpToAward,
-                    coinsAdded = coinsToAward,
-                    newLevel = newLevel,
-                    reason = "+$xpToAward XP & +$coinsToAward Coins earned!"
+                    awarded = response.awarded,
+                    xpAdded = response.xpAdded,
+                    coinsAdded = response.coinsAdded,
+                    newLevel = response.newLevel,
+                    reason = response.reason
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }
 
+    /**
+     * Delegates virtual reward redemption exclusively to the trusted `redeemReward` Cloud Function.
+     * Never trusts client-submitted coin costs or mutates coin balances directly.
+     */
+    @Suppress("UNUSED_PARAMETER")
     suspend fun redeemVirtualReward(
         profile: UserProfile,
         reward: VirtualRewardItem
-    ): Result<Unit> {
-        val path = "users/${auth.currentUser?.uid ?: "unauth"}/redemptions"
-        return try {
-            val uid = requireUserId()
-            val userRef = db.collection("users").document(uid)
-            val freshSnap = runCatching { userRef.get().await() }.getOrNull()
-            val baseCoins = freshSnap?.getLong("coins") ?: profile.coins
-            val remoteUnlocked = (freshSnap?.get("unlockedItems") as? List<*>)
-                ?.filterIsInstance<String>()
-                ?: profile.unlockedItems
-            require(baseCoins >= reward.coinCost) { "Not enough virtual coins (${reward.coinCost} needed)." }
-            require(!remoteUnlocked.contains(reward.id)) { "Item already unlocked." }
-
-            val redemptionRef = userRef.collection("redemptions").document(reward.id)
-            redemptionRef.set(
-                mapOf(
-                    "userId" to uid,
-                    "rewardId" to reward.id,
-                    "rewardTitle" to reward.title,
-                    "coinCost" to reward.coinCost,
-                    "fulfilmentStatus" to "CLAIMED",
-                    "virtualOnly" to reward.virtualOnly,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-
-            val updatedUnlocked = (remoteUnlocked + reward.id).distinct().take(50)
-            userRef.update(
-                mapOf(
-                    "coins" to (baseCoins - reward.coinCost).coerceAtLeast(0L),
-                    "unlockedItems" to updatedUnlocked,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
+    ): Result<Unit> = try {
+        requireUserId()
+        trustedBackend.redeemReward(reward.id).getOrThrow()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     suspend fun addNotification(title: String, body: String, type: String): Result<Unit> {
@@ -319,48 +249,14 @@ class Engine4GamificationRepository(
         }
     }
 
-    suspend fun approveOrganiserRequest(req: OrganiserRequest, approve: Boolean): Result<Unit> {
-        val path = "organiser_requests/${req.id}"
-        return try {
-            val adminUid = requireUserId()
-            val adminEmail = auth.currentUser?.email ?: "admin"
-            val status = if (approve) "APPROVED" else "REJECTED"
-            db.collection("organiser_requests").document(req.id)
-                .update(
-                    mapOf(
-                        "status" to status,
-                        "reviewedBy" to adminUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            if (approve) {
-                db.collection("users").document(req.userId)
-                    .update(
-                        mapOf(
-                            "role" to "ORGANISER",
-                            "verifiedCollegeId" to req.collegeId,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-            }
-            db.collection("audit_logs").document().set(
-                mapOf(
-                    "actorId" to adminUid,
-                    "actorEmail" to adminEmail,
-                    "action" to "ORGANISER_$status",
-                    "targetType" to "ORGANISER_REQUEST",
-                    "targetId" to req.id,
-                    "details" to "Set ${req.userName} for ${req.collegeName} to $status",
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
+    suspend fun approveOrganiserRequest(req: OrganiserRequest, approve: Boolean): Result<Unit> = try {
+        requireUserId()
+        trustedBackend.reviewOrganiserRequest(req.id, approve).getOrThrow()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     suspend fun resolveReport(report: ModerationReport, status: String, note: String): Result<Unit> {
@@ -410,35 +306,17 @@ class Engine4GamificationRepository(
         Result.failure(e)
     }
 
-    suspend fun adminUpdateUserRole(targetUser: UserProfile, newRole: String): Result<Unit> {
-        val path = "users/${targetUser.userId}"
-        return try {
-            val adminUid = requireUserId()
-            val adminEmail = auth.currentUser?.email ?: "admin"
-            db.collection("users").document(targetUser.userId)
-                .update(
-                    mapOf(
-                        "role" to newRole,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            db.collection("audit_logs").document().set(
-                mapOf(
-                    "actorId" to adminUid,
-                    "actorEmail" to adminEmail,
-                    "action" to "USER_ROLE_$newRole",
-                    "targetType" to "USER",
-                    "targetId" to targetUser.userId,
-                    "details" to "Updated @${targetUser.username} role to $newRole",
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
+    suspend fun adminUpdateUserRole(targetUser: UserProfile, newRole: String): Result<Unit> = try {
+        requireUserId()
+        trustedBackend.setUserRole(
+            targetUid = targetUser.userId,
+            role = newRole,
+            collegeAdminId = targetUser.verifiedCollegeId
+        ).getOrThrow()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 }

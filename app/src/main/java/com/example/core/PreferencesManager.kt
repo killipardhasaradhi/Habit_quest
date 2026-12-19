@@ -93,6 +93,11 @@ class PreferencesManager(private val context: Context) {
     private val keyTaskRemindersOn = booleanPreferencesKey("task_reminders_on")
     private val keyQuietStart = longPreferencesKey("quiet_hours_start")
     private val keyQuietEnd = longPreferencesKey("quiet_hours_end")
+    private val keyOnboardingCompleted = booleanPreferencesKey("onboarding_completed")
+
+    val onboardingCompleted: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[keyOnboardingCompleted] ?: false
+    }
 
     val accessibilityPrefs: Flow<AccessibilityPrefs> = context.dataStore.data.map { prefs ->
         val scale = prefs[keyTextScale] ?: 1.0f
@@ -124,6 +129,10 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[keyThemeMode] = mode.name }
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.dataStore.edit { it[keyOnboardingCompleted] = completed }
     }
 
     suspend fun saveReminderConfigSnapshot(config: ReminderRuntimeConfig) {

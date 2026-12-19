@@ -177,6 +177,10 @@ fun NotificationsRemindersScreen(
                 }
             }
 
+            item(key = "battery_opt_banner") {
+                BatteryOptimizationBannerCard()
+            }
+
             if (notifications.isEmpty()) {
                 item(key = "notif_empty") {
                     EmptyStateCard(
