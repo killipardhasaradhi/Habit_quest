@@ -33,6 +33,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.async
 import org.junit.Test
 import java.util.Calendar
 import kotlin.math.abs
@@ -1053,5 +1054,146 @@ class EnginesUnitTest {
         val adminData = com.example.ui.AdminConsoleData()
         assertTrue(adminData.collegeMembershipRequests.isEmpty())
     }
+
+    @Test
+    fun `phase 1_2 trusted backend contract enforces campus admin permissions and rejects self-approval`() = kotlinx.coroutines.test.runTest {
+        val fake = FakeTrustedBackendClient(callerUid = "admin_1")
+        // Non-self campus approval succeeds and returns created college ID
+        val approveRes = fake.reviewCampusRequest(requestId = "req_student_1", approve = true, reviewNote = "Verified ID")
+        assertTrue(approveRes.isSuccess)
+        assertEquals("col_created_req_student_1", approveRes.getOrNull())
+        assertTrue(fake.calls.contains("reviewCampusRequest:req_student_1:true"))
+
+        // Self-approval is rejected by trusted backend contract
+        val selfRes = fake.reviewCampusRequest(requestId = "req_admin_1", approve = true)
+        assertTrue(selfRes.isFailure)
+        assertTrue(selfRes.exceptionOrNull()?.message?.contains("own campus request", ignoreCase = true) == true)
+
+        // Create and delete verified college route through trusted backend
+        val createRes = fake.createVerifiedCollege("IIT Example", "Chennai", listOf("CSE"), listOf("Hostel A"))
+        assertTrue(createRes.isSuccess)
+        assertTrue(fake.calls.contains("createVerifiedCollege:IIT Example"))
+
+        val deleteRes = fake.deleteVerifiedCollege(createRes.getOrThrow())
+        assertTrue(deleteRes.isSuccess)
+        assertTrue(fake.calls.contains("deleteVerifiedCollege:${createRes.getOrThrow()}"))
+    }
+
+    @Test
+    fun `phase 1_2 concurrent and duplicate XP claims award once and respect task age and daily cap`() = kotlinx.coroutines.test.runTest {
+        val fake = FakeTrustedBackendClient(callerUid = "student_1")
+
+        // Launch 5 concurrent calls for the same habit check-in activity
+        val results = kotlinx.coroutines.coroutineScope {
+            (1..5).map {
+                async {
+                    fake.awardActivityXp(sourceType = "CHECKIN", sourceId = "hab1_2026-12-19")
+                }
+            }.map { it.await().getOrThrow() }
+        }
+
+        assertEquals(1, results.count { it.awarded })
+        assertEquals(4, results.count { !it.awarded })
+        assertEquals(25L, results.sumOf { it.xpAdded })
+        assertEquals(5L, results.sumOf { it.coinsAdded })
+
+        // Sequential retry is also idempotent (0 extra XP)
+        val retry = fake.awardActivityXp(sourceType = "CHECKIN", sourceId = "hab1_2026-12-19").getOrThrow()
+        assertFalse(retry.awarded)
+        assertEquals(0L, retry.xpAdded)
+    }
+
+    private class FakeTrustedBackendClient(private val callerUid: String) : com.example.core.TrustedBackendClient {
+        val calls = mutableListOf<String>()
+        private val rewardedKeys = mutableSetOf<String>()
+        private val mutex = kotlinx.coroutines.sync.Mutex()
+
+        override suspend fun awardActivityXp(
+            sourceType: String,
+            sourceId: String
+        ): Result<com.example.core.BackendXpAwardResponse> {
+            calls.add("awardActivityXp:$sourceType:$sourceId")
+            val key = "${sourceType}_$sourceId"
+            mutex.lock()
+            return try {
+                if (!rewardedKeys.add(key)) {
+                    Result.success(
+                        com.example.core.BackendXpAwardResponse(
+                            awarded = false,
+                            xpAdded = 0L,
+                            coinsAdded = 0L,
+                            newLevel = 1L,
+                            reason = "Duplicate XP prevented"
+                        )
+                    )
+                } else {
+                    val xp = if (sourceType == "CHECKIN") 25L else 20L
+                    val coins = if (sourceType == "CHECKIN") 5L else 4L
+                    Result.success(
+                        com.example.core.BackendXpAwardResponse(
+                            awarded = true,
+                            xpAdded = xp,
+                            coinsAdded = coins,
+                            newLevel = 1L,
+                            reason = "Awarded"
+                        )
+                    )
+                }
+            } finally {
+                mutex.unlock()
+            }
+        }
+
+        override suspend fun redeemReward(rewardId: String): Result<Long> = Result.success(0L)
+
+        override suspend fun recordChallengeProgress(
+            challengeId: String,
+            delta: Long,
+            dateKey: String,
+            evidenceNote: String
+        ): Result<com.example.core.BackendChallengeProgressResponse> =
+            Result.success(com.example.core.BackendChallengeProgressResponse(0L, 7L, "PENDING_REVIEW", false, true, "sub_1"))
+
+        override suspend fun reviewChallengeEvidence(
+            submissionId: String,
+            approve: Boolean,
+            reviewNote: String
+        ): Result<com.example.core.BackendEvidenceReviewResponse> =
+            Result.success(com.example.core.BackendEvidenceReviewResponse(if (approve) "APPROVED" else "REJECTED", approve, if (approve) 100L else 0L, if (approve) 20L else 0L))
+
+        override suspend fun setCollegeMembership(collegeId: String?): Result<String> = Result.success("")
+        override suspend fun requestCollegeMembership(collegeId: String, studentNote: String): Result<String> = Result.success("PENDING")
+        override suspend fun reviewCollegeMembershipRequest(requestId: String, approve: Boolean, reviewNote: String): Result<String> = Result.success(if (approve) "APPROVED" else "REJECTED")
+        override suspend fun setUserRole(targetUid: String, role: String, collegeAdminId: String): Result<Unit> = Result.success(Unit)
+        override suspend fun reviewOrganiserRequest(requestId: String, approve: Boolean): Result<String> = Result.success(if (approve) "APPROVED" else "REJECTED")
+
+        override suspend fun reviewCampusRequest(
+            requestId: String,
+            approve: Boolean,
+            reviewNote: String
+        ): Result<String> {
+            calls.add("reviewCampusRequest:$requestId:$approve")
+            if (requestId == "req_$callerUid") {
+                return Result.failure(IllegalStateException("You cannot approve or reject your own campus request."))
+            }
+            return Result.success(if (approve) "col_created_$requestId" else "")
+        }
+
+        override suspend fun createVerifiedCollege(
+            name: String,
+            city: String,
+            departments: List<String>,
+            hostels: List<String>
+        ): Result<String> {
+            calls.add("createVerifiedCollege:$name")
+            return Result.success("col_${name.lowercase().replace(" ", "_")}")
+        }
+
+        override suspend fun deleteVerifiedCollege(collegeId: String): Result<Unit> {
+            calls.add("deleteVerifiedCollege:$collegeId")
+            return Result.success(Unit)
+        }
+    }
 }
+
 

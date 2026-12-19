@@ -1535,44 +1535,18 @@ class Engine3CommunityRepository(
         city: String,
         departments: List<String>,
         hostels: List<String>
-    ): Result<String> {
-        val path = "colleges"
-        return try {
-            val uid = requireUserId()
-            val adminEmail = auth.currentUser?.email ?: "admin"
-            val docRef = db.collection("colleges").document()
-            docRef.set(
-                mapOf(
-                    "name" to name.trim().take(120),
-                    "city" to city.trim().take(80),
-                    "verified" to true,
-                    "memberCount" to 1L,
-                    "departments" to departments.filter { it.isNotBlank() }.take(30),
-                    "hostels" to hostels.filter { it.isNotBlank() }.take(30),
-                    "organiserUids" to emptyList<String>(),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-
-            db.collection("audit_logs").document().set(
-                mapOf(
-                    "actorId" to uid,
-                    "actorEmail" to adminEmail,
-                    "action" to "CREATE_COLLEGE",
-                    "targetType" to "COLLEGE",
-                    "targetId" to docRef.id,
-                    "details" to "Added verified campus: ${name.trim()} (${city.trim()})",
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(docRef.id)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
+    ): Result<String> = try {
+        requireUserId()
+        trustedBackend.createVerifiedCollege(
+            name = name.trim(),
+            city = city.trim(),
+            departments = departments.filter { it.isNotBlank() }.take(30),
+            hostels = hostels.filter { it.isNotBlank() }.take(30)
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     suspend fun loadCampusRequestsForAdmin(): Result<List<CampusVerificationRequest>> {
@@ -1603,93 +1577,30 @@ class Engine3CommunityRepository(
         }
     }
 
-    suspend fun adminReviewCampusRequest(req: CampusVerificationRequest, approve: Boolean): Result<Unit> {
-        val path = "campus_requests/${req.id}"
-        return try {
-            val adminUid = requireUserId()
-            val adminEmail = auth.currentUser?.email ?: "admin"
-            val nextStatus = if (approve) "APPROVED" else "REJECTED"
-            db.collection("campus_requests").document(req.id)
-                .update(
-                    mapOf(
-                        "status" to nextStatus,
-                        "reviewedBy" to adminUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-
-            var createdCollegeId = ""
-            if (approve) {
-                val collegeRef = db.collection("colleges").document()
-                createdCollegeId = collegeRef.id
-                collegeRef.set(
-                    mapOf(
-                        "name" to req.collegeName.trim().take(120),
-                        "city" to req.city.trim().take(80),
-                        "verified" to true,
-                        "memberCount" to 1L,
-                        "departments" to req.departments.filter { it.isNotBlank() }.take(30),
-                        "hostels" to req.hostels.filter { it.isNotBlank() }.take(30),
-                        "organiserUids" to emptyList<String>(),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-
-                runCatching {
-                    db.collection("users").document(req.requesterId)
-                        .update(
-                            mapOf(
-                                "verifiedCollegeId" to createdCollegeId,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
-                }
-            }
-
-            db.collection("audit_logs").document().set(
-                mapOf(
-                    "actorId" to adminUid,
-                    "actorEmail" to adminEmail,
-                    "action" to "CAMPUS_VERIFICATION_$nextStatus",
-                    "targetType" to "CAMPUS_REQUEST",
-                    "targetId" to (createdCollegeId.ifBlank { req.id }),
-                    "details" to "${if (approve) "Verified & published" else "Rejected"} campus: ${req.collegeName} (${req.city})",
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
+    suspend fun adminReviewCampusRequest(
+        req: CampusVerificationRequest,
+        approve: Boolean,
+        reviewNote: String = ""
+    ): Result<Unit> = try {
+        requireUserId()
+        trustedBackend.reviewCampusRequest(
+            requestId = req.id,
+            approve = approve,
+            reviewNote = reviewNote
+        ).getOrThrow()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
-    suspend fun adminDeleteVerifiedCollege(collegeId: String, collegeName: String): Result<Unit> {
-        val path = "colleges/$collegeId"
-        return try {
-            val adminUid = requireUserId()
-            val adminEmail = auth.currentUser?.email ?: "admin"
-            db.collection("colleges").document(collegeId).delete().await()
-            db.collection("audit_logs").document().set(
-                mapOf(
-                    "actorId" to adminUid,
-                    "actorEmail" to adminEmail,
-                    "action" to "REMOVE_COLLEGE",
-                    "targetType" to "COLLEGE",
-                    "targetId" to collegeId,
-                    "details" to "Removed campus: $collegeName",
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
-        }
+    suspend fun adminDeleteVerifiedCollege(collegeId: String, @Suppress("UNUSED_PARAMETER") collegeName: String): Result<Unit> = try {
+        requireUserId()
+        trustedBackend.deleteVerifiedCollege(collegeId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 }

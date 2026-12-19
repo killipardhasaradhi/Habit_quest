@@ -543,12 +543,15 @@ service cloud.firestore {
         allow create: if isValidId(userId) && isValidId(taskId) && isOwner(userId) &&
           incoming().userId == request.auth.uid &&
           incoming().completed == false &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
           incoming().keys().hasAll(['userId', 'title', 'category', 'priority', 'dueDateMillis', 'completed', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'title', 'notes', 'category', 'priority', 'dueDateMillis', 'startMinuteOfDay', 'endMinuteOfDay', 'completed', 'missed', 'completedAtMillis', 'subtasks', 'completedSubtasks', 'createdAt', 'updatedAt']) &&
           isValidTaskItem(incoming());
         allow update: if isValidId(userId) && isValidId(taskId) && isOwner(userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
           isValidTaskItem(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'category', 'priority', 'dueDateMillis', 'startMinuteOfDay', 'endMinuteOfDay', 'completed', 'missed', 'completedAtMillis', 'subtasks', 'completedSubtasks', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(taskId) && isOwner(userId);
@@ -569,12 +572,15 @@ service cloud.firestore {
           incoming().userId == request.auth.uid &&
           incoming().currentStreak == 0 &&
           incoming().bestStreak == 0 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
           incoming().keys().hasAll(['userId', 'title', 'category', 'scheduleType', 'weeklyTargetCount', 'targetValue', 'minCompletionValue', 'unit', 'reduceGoal', 'difficulty', 'priority', 'visibility', 'paused', 'archived', 'currentStreak', 'bestStreak', 'startDateKey', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'title', 'description', 'category', 'scheduleType', 'scheduledDays', 'weeklyTargetCount', 'targetValue', 'minCompletionValue', 'unit', 'reduceGoal', 'difficulty', 'priority', 'visibility', 'startMinuteOfDay', 'endMinuteOfDay', 'habitType', 'anytimeToday', 'colorHex', 'promptQuestion', 'routineId', 'stackAfterHabitId', 'paused', 'archived', 'currentStreak', 'bestStreak', 'startDateKey', 'endDateKey', 'createdAt', 'updatedAt']) &&
           isValidHabitItem(incoming());
         allow update: if isValidId(userId) && isValidId(habitId) && isOwner(userId) &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
           isValidHabitItem(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'scheduleType', 'scheduledDays', 'weeklyTargetCount', 'targetValue', 'minCompletionValue', 'unit', 'reduceGoal', 'difficulty', 'priority', 'visibility', 'startMinuteOfDay', 'endMinuteOfDay', 'habitType', 'anytimeToday', 'colorHex', 'promptQuestion', 'routineId', 'stackAfterHabitId', 'paused', 'archived', 'currentStreak', 'bestStreak', 'startDateKey', 'endDateKey', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(habitId) && isOwner(userId);
@@ -586,6 +592,8 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create: if isValidId(userId) && isValidId(checkinId) && isOwner(userId) &&
           incoming().userId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
           incoming().keys().hasAll(['userId', 'habitId', 'dateKey', 'loggedValue', 'targetValue', 'status', 'editCount', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'habitId', 'dateKey', 'loggedValue', 'targetValue', 'status', 'sourceRoutineId', 'editCount', 'lastEditNote', 'createdAt', 'updatedAt']) &&
           isValidCheckIn(incoming());
@@ -594,6 +602,7 @@ service cloud.firestore {
           incoming().habitId == existing().habitId &&
           incoming().dateKey == existing().dateKey &&
           incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
           incoming().editCount == existing().editCount + 1 &&
           isValidCheckIn(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['loggedValue', 'targetValue', 'status', 'sourceRoutineId', 'editCount', 'lastEditNote', 'updatedAt']);
@@ -959,21 +968,17 @@ service cloud.firestore {
     match /colleges/{collegeId} {
       allow get: if isValidId(collegeId) && isSignedIn() && (existing().verified == true || isAdmin());
       allow list: if isSignedIn() && (resource.data.verified == true || isAdmin());
-      allow create: if isValidId(collegeId) && isAdmin() &&
-        incoming().keys().hasAll(['name', 'city', 'verified', 'memberCount', 'departments', 'hostels', 'organiserUids', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['name', 'city', 'verified', 'memberCount', 'departments', 'hostels', 'organiserUids', 'createdAt', 'updatedAt']) &&
-        isValidCollegeCommunity(incoming());
-      allow update: if isValidId(collegeId) && isSignedIn() && isValidCollegeCommunity(incoming()) && (
-        isAdmin() ||
+      // College creation and deletion are strictly server-only via Cloud Functions
+      // (reviewCampusRequest, createVerifiedCollege, deleteVerifiedCollege).
+      allow create, delete: if false;
+      allow update: if isValidId(collegeId) && isSignedIn() && isValidCollegeCommunity(incoming()) &&
         // College admin/organiser can manage ONLY metadata of THEIR authorised college
-        (isCollegeAdmin(collegeId) &&
-          incoming().verified == existing().verified &&
-          incoming().organiserUids == existing().organiserUids &&
-          incoming().memberCount == existing().memberCount &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['departments', 'hostels', 'updatedAt']))
-      );
-      allow delete: if isValidId(collegeId) && isAdmin();
+        isCollegeAdmin(collegeId) &&
+        incoming().verified == existing().verified &&
+        incoming().organiserUids == existing().organiserUids &&
+        incoming().memberCount == existing().memberCount &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['departments', 'hostels', 'updatedAt']);
     }
 
     match /campus_requests/{requestId} {
@@ -982,15 +987,17 @@ service cloud.firestore {
       allow create: if isValidId(requestId) && isSignedIn() &&
         incoming().requesterId == request.auth.uid &&
         incoming().status == 'PENDING' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
         incoming().keys().hasAll(['requesterId', 'requesterName', 'collegeName', 'city', 'departments', 'hostels', 'reason', 'status', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['requesterId', 'requesterName', 'collegeName', 'city', 'departments', 'hostels', 'reason', 'status', 'reviewedBy', 'createdAt', 'updatedAt']) &&
         isValidCampusRequest(incoming());
-      allow update: if isValidId(requestId) && isAdmin() &&
-        incoming().requesterId == existing().requesterId &&
-        incoming().createdAt == existing().createdAt &&
-        isValidCampusRequest(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
-      allow delete: if isValidId(requestId) && ((isSignedIn() && existing().requesterId == request.auth.uid) || isAdmin());
+      // Approvals/rejections are strictly server-only via reviewCampusRequest Cloud Function.
+      allow update: if false;
+      allow delete: if isValidId(requestId) && (
+        (isSignedIn() && existing().requesterId == request.auth.uid && existing().status == 'PENDING') ||
+        isAdmin()
+      );
     }
 
     // --- ENGINE 3: COMPETITIONS ---
@@ -1065,15 +1072,17 @@ service cloud.firestore {
       allow create: if isValidId(requestId) && isSignedIn() &&
         incoming().userId == request.auth.uid &&
         incoming().status == 'PENDING' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
         incoming().keys().hasAll(['userId', 'userName', 'collegeId', 'collegeName', 'roleReason', 'status', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'userName', 'collegeId', 'collegeName', 'roleReason', 'status', 'reviewedBy', 'createdAt', 'updatedAt']) &&
         isValidOrganiserRequest(incoming());
-      allow update: if isValidId(requestId) && isAdmin() &&
-        incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
-        isValidOrganiserRequest(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
-      allow delete: if isValidId(requestId) && ((isSignedIn() && existing().userId == request.auth.uid) || isAdmin());
+      // Approvals/rejections are strictly server-only via reviewOrganiserRequest Cloud Function.
+      allow update: if false;
+      allow delete: if isValidId(requestId) && (
+        (isSignedIn() && existing().userId == request.auth.uid && existing().status == 'PENDING') ||
+        isAdmin()
+      );
     }
 
     // --- SUPPORTING: IMMUTABLE ADMINISTRATIVE AUDIT LOGS (ADM-13) ---

@@ -4,7 +4,15 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+const { createRequire } = require("node:module");
 const fs = require("node:fs");
+const migrationHelpers = require("./functions/scripts/migrate-private-profiles.js");
+
+const rutRequire = createRequire(require.resolve("@firebase/rules-unit-testing"));
+const firebaseCompat = rutRequire("firebase/compat/app");
+rutRequire("firebase/compat/firestore");
+const serverTimestamp = () => firebaseCompat.firestore.FieldValue.serverTimestamp();
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -153,8 +161,8 @@ test("Hardcoded admin email WITHOUT admin claim or admins/{uid} doc is DENIED ad
       collegeName: "NIT Trichy",
       roleReason: "Coding club coordinator",
       status: "PENDING",
-      createdAt: now,
-      updatedAt: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     })
   );
 
@@ -165,17 +173,20 @@ test("Hardcoded admin email WITHOUT admin claim or admins/{uid} doc is DENIED ad
     emailOnlyDb.collection("organiser_requests").doc("req_email_check").update({
       status: "APPROVED",
       reviewedBy: "legacy_email_uid",
-      updatedAt: pastDate(500),
+      updatedAt: serverTimestamp(),
     })
   );
 
-  // Trusted admins/{uid} document grants admin access
+  // Trusted admins/{uid} document grants admin read access, while organiser_requests updates remain strictly server-only
   await seedDoc(`admins/legacy_email_uid`, { role: "ADMIN", grantedAt: now });
-  await assertSucceeds(
+  await assertSucceeds(emailOnlyDb.collection("users").get());
+  await assertSucceeds(emailOnlyDb.collection("reports").get());
+  await assertSucceeds(emailOnlyDb.collection("organiser_requests").doc("req_email_check").get());
+  await assertFails(
     emailOnlyDb.collection("organiser_requests").doc("req_email_check").update({
       status: "APPROVED",
       reviewedBy: "legacy_email_uid",
-      updatedAt: pastDate(400),
+      updatedAt: serverTimestamp(),
     })
   );
 
@@ -752,8 +763,8 @@ test("College admin permissions are strictly scoped to their authorised college"
     })
   );
 
-  // Trusted global admin can manage verified colleges
-  await assertSucceeds(adminContext().collection("colleges").doc("college_b").delete());
+  // Direct client deletion of colleges is blocked even for global admin (must use deleteVerifiedCollege callable)
+  await assertFails(adminContext().collection("colleges").doc("college_b").delete());
 });
 
 // --- PHASE 1.1 SECURITY CORRECTION TESTS ---
@@ -776,7 +787,7 @@ test("Phase 1.1 (1): Cannot create pre-completed task to farm XP; normal create-
     })
   );
 
-  // Legitimate flow: create with completed: false, then mark completed: true
+  // Legitimate flow: create with serverTimestamp() & completed: false, then mark completed: true
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("task_legit").set({
       userId: ALICE_UID,
@@ -785,15 +796,15 @@ test("Phase 1.1 (1): Cannot create pre-completed task to farm XP; normal create-
       priority: "MEDIUM",
       dueDateMillis: Date.now(),
       completed: false,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     })
   );
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("task_legit").update({
       completed: true,
       completedAtMillis: Date.now(),
-      updatedAt: pastDate(500),
+      updatedAt: serverTimestamp(),
     })
   );
 });
@@ -827,7 +838,7 @@ test("Phase 1.1 (2): Cannot create habit with forged streak, malformed dateKey c
     })
   );
 
-  // Legitimate habit creation starts at streak 0
+  // Legitimate habit creation starts at streak 0 with serverTimestamp()
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("habits").doc("hab_ok").set({
       userId: ALICE_UID,
@@ -847,8 +858,8 @@ test("Phase 1.1 (2): Cannot create habit with forged streak, malformed dateKey c
       currentStreak: 0,
       bestStreak: 0,
       startDateKey: "2026-12-01",
-      createdAt: now,
-      updatedAt: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     })
   );
 
@@ -862,12 +873,12 @@ test("Phase 1.1 (2): Cannot create habit with forged streak, malformed dateKey c
       targetValue: 1,
       status: "COMPLETED",
       editCount: 0,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     })
   );
 
-  // Legitimate YYYY-MM-DD check-in succeeds
+  // Legitimate YYYY-MM-DD check-in succeeds with serverTimestamp()
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("checkins").doc("hab_ok_2026-12-19").set({
       userId: ALICE_UID,
@@ -877,8 +888,8 @@ test("Phase 1.1 (2): Cannot create habit with forged streak, malformed dateKey c
       targetValue: 1,
       status: "COMPLETED",
       editCount: 0,
-      createdAt: now,
-      updatedAt: now,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
     })
   );
 
@@ -1212,3 +1223,213 @@ test("Phase 1.1 (6): Root /users/{uid} rejects academic/personal fields on creat
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("private").doc("academic").get());
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("private").doc("academic").get());
 });
+
+// --- PHASE 1.2 FINAL SECURITY & DEPLOYMENT PREPARATION TESTS ---
+
+test("Phase 1.2 (1): Backdated createdAt is rejected on tasks, habits, checkins, and campus_requests", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const backdated = pastDate(3600 * 1000);
+
+  // Blocked: backdated task createdAt (attempts to bypass 15-second minimum task age)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tasks").doc("task_backdated").set({
+      userId: ALICE_UID,
+      title: "Backdated Task",
+      category: "Study",
+      priority: "HIGH",
+      dueDateMillis: Date.now(),
+      completed: false,
+      createdAt: backdated,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Blocked: backdated habit createdAt
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("habits").doc("hab_backdated").set({
+      userId: ALICE_UID,
+      title: "Backdated Habit",
+      category: "Study",
+      scheduleType: "DAILY",
+      weeklyTargetCount: 7,
+      targetValue: 1,
+      minCompletionValue: 1,
+      unit: "sessions",
+      reduceGoal: false,
+      difficulty: "MEDIUM",
+      priority: "MEDIUM",
+      visibility: "PRIVATE",
+      paused: false,
+      archived: false,
+      currentStreak: 0,
+      bestStreak: 0,
+      startDateKey: "2026-12-01",
+      createdAt: backdated,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Blocked: backdated check-in createdAt
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("checkins").doc("hab_1_2026-12-19").set({
+      userId: ALICE_UID,
+      habitId: "hab_1",
+      dateKey: "2026-12-19",
+      loggedValue: 1,
+      targetValue: 1,
+      status: "COMPLETED",
+      editCount: 0,
+      createdAt: backdated,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Blocked: backdated campus verification request
+  await assertFails(
+    aliceDb.collection("campus_requests").doc("creq_back").set({
+      requesterId: ALICE_UID,
+      requesterName: "Alice",
+      collegeName: "Backdated College",
+      city: "Pune",
+      departments: ["CSE"],
+      hostels: ["A"],
+      reason: "Testing backdate rejection",
+      status: "PENDING",
+      createdAt: backdated,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test("Phase 1.2 (2): Direct client college creation/deletion and campus/organiser request updates are blocked", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const admDb = adminContext();
+
+  // Legitimate student campus request creation succeeds with serverTimestamp()
+  await assertSucceeds(
+    aliceDb.collection("campus_requests").doc("creq_1").set({
+      requesterId: ALICE_UID,
+      requesterName: "Alice",
+      collegeName: "Legit Campus",
+      city: "Bengaluru",
+      departments: ["CSE"],
+      hostels: ["North"],
+      reason: "Please verify our engineering campus",
+      status: "PENDING",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Blocked: even global admin cannot directly mutate colleges or approve campus_requests from client
+  await assertFails(
+    admDb.collection("colleges").doc("col_direct").set({
+      name: "Unauthorized Direct College",
+      city: "Delhi",
+      verified: true,
+      memberCount: 1,
+      departments: ["CSE"],
+      hostels: ["H1"],
+      organiserUids: [],
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    admDb.collection("campus_requests").doc("creq_1").update({
+      status: "APPROVED",
+      reviewedBy: ADMIN_UID,
+      updatedAt: serverTimestamp(),
+    })
+  );
+  // Blocked: student cannot create college directly or approve their own request
+  await assertFails(
+    aliceDb.collection("campus_requests").doc("creq_1").update({
+      status: "APPROVED",
+      reviewedBy: ALICE_UID,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Seed already-approved campus request: student cannot delete processed audit record
+  await seedDoc("campus_requests/creq_approved", {
+    requesterId: ALICE_UID,
+    requesterName: "Alice",
+    collegeName: "Done Campus",
+    city: "Bengaluru",
+    departments: ["CSE"],
+    hostels: ["North"],
+    reason: "Completed request",
+    status: "APPROVED",
+    reviewedBy: ADMIN_UID,
+    createdAt: pastDate(5000),
+    updatedAt: pastDate(2000),
+  });
+  await assertFails(aliceDb.collection("campus_requests").doc("creq_approved").delete());
+
+  // Blocked: organiser_requests update is strictly server-only (even admin client cannot bypass callable)
+  await seedDoc("organiser_requests/oreq_1", {
+    userId: ALICE_UID,
+    userName: "Alice",
+    collegeId: "col_1",
+    collegeName: "Done Campus",
+    roleReason: "Lead club organiser",
+    status: "PENDING",
+    createdAt: pastDate(5000),
+    updatedAt: pastDate(2000),
+  });
+  await assertFails(
+    admDb.collection("organiser_requests").doc("oreq_1").update({
+      status: "APPROVED",
+      reviewedBy: ADMIN_UID,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
+test("Phase 1.2 (3): Profile migration helper preserves newer private values and detects mismatches before delete", () => {
+  const rootData = {
+    collegeName: "Old College",
+    department: "ECE",
+    hostel: "Old Hostel",
+    academicYear: "1st Year",
+    goals: ["Old Goal"],
+  };
+  const existingAcademic = {
+    collegeName: "Newer Verified College",
+    department: "",
+    hostel: "Newer Hostel",
+    goals: ["Current Goal A", "Current Goal B"],
+  };
+
+  const plan = migrationHelpers.computeMigrationPlan("u1", rootData, existingAcademic);
+  assert.deepEqual(plan.preservedNewer.sort(), ["collegeName", "goals", "hostel"]);
+  assert.deepEqual(plan.toWrite, {
+    department: "ECE",
+    academicYear: "1st Year",
+  });
+  assert.deepEqual(plan.expectedAfter, {
+    collegeName: "Newer Verified College",
+    department: "ECE",
+    hostel: "Newer Hostel",
+    academicYear: "1st Year",
+    goals: ["Current Goal A", "Current Goal B"],
+  });
+
+  // Verification fails if any field is missing or mismatched
+  assert.deepEqual(
+    migrationHelpers.verifyDestination(
+      { ...plan.expectedAfter, department: "WRONG" },
+      plan.expectedAfter
+    ),
+    ["department"]
+  );
+  // Verification passes when all expected fields match (idempotent repeat)
+  assert.deepEqual(
+    migrationHelpers.verifyDestination(plan.expectedAfter, plan.expectedAfter),
+    []
+  );
+  assert.equal(migrationHelpers.valuesEqual(["a", "b"], ["a", "b"]), true);
+  assert.equal(migrationHelpers.valuesEqual(["a", "b"], ["b", "a"]), false);
+});
+

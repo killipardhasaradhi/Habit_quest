@@ -63,6 +63,18 @@ interface TrustedBackendClient {
     ): Result<String>
     suspend fun setUserRole(targetUid: String, role: String, collegeAdminId: String = ""): Result<Unit>
     suspend fun reviewOrganiserRequest(requestId: String, approve: Boolean): Result<String>
+    suspend fun reviewCampusRequest(
+        requestId: String,
+        approve: Boolean,
+        reviewNote: String = ""
+    ): Result<String>
+    suspend fun createVerifiedCollege(
+        name: String,
+        city: String,
+        departments: List<String>,
+        hostels: List<String>
+    ): Result<String>
+    suspend fun deleteVerifiedCollege(collegeId: String): Result<Unit>
 }
 
 class FirebaseTrustedBackendClient(
@@ -288,5 +300,65 @@ class FirebaseTrustedBackendClient(
         throw e
     } catch (e: Exception) {
         Result.failure(mapError(e, "Could not review organiser request."))
+    }
+
+    override suspend fun reviewCampusRequest(
+        requestId: String,
+        approve: Boolean,
+        reviewNote: String
+    ): Result<String> = try {
+        val payload = hashMapOf<String, Any>(
+            "requestId" to requestId.trim(),
+            "approve" to approve,
+            "reviewNote" to reviewNote.trim().take(400)
+        )
+        val result = functionsProvider()
+            .getHttpsCallable("reviewCampusRequest")
+            .call(payload)
+            .await()
+        @Suppress("UNCHECKED_CAST")
+        val map = result.getData() as? Map<String, Any?> ?: emptyMap()
+        Result.success(map["collegeId"] as? String ?: "")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(mapError(e, "Could not review campus verification request."))
+    }
+
+    override suspend fun createVerifiedCollege(
+        name: String,
+        city: String,
+        departments: List<String>,
+        hostels: List<String>
+    ): Result<String> = try {
+        val payload = hashMapOf<String, Any>(
+            "name" to name.trim().take(120),
+            "city" to city.trim().take(80),
+            "departments" to departments.map { it.trim() }.filter { it.isNotBlank() }.take(30),
+            "hostels" to hostels.map { it.trim() }.filter { it.isNotBlank() }.take(30)
+        )
+        val result = functionsProvider()
+            .getHttpsCallable("createVerifiedCollege")
+            .call(payload)
+            .await()
+        @Suppress("UNCHECKED_CAST")
+        val map = result.getData() as? Map<String, Any?> ?: emptyMap()
+        Result.success(map["collegeId"] as? String ?: "")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(mapError(e, "Could not create verified college."))
+    }
+
+    override suspend fun deleteVerifiedCollege(collegeId: String): Result<Unit> = try {
+        functionsProvider()
+            .getHttpsCallable("deleteVerifiedCollege")
+            .call(hashMapOf("collegeId" to collegeId.trim()))
+            .await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(mapError(e, "Could not delete verified college."))
     }
 }

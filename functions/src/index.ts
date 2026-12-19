@@ -342,7 +342,8 @@ export const awardActivityXp = onCall({ enforceAppCheck: true }, async (request)
       if (!createdAtTs || typeof createdAtTs.toMillis !== "function") {
         throw new HttpsError("failed-precondition", "Task creation timestamp is missing.");
       }
-      if (now.getTime() - createdAtTs.toMillis() < MIN_TASK_AGE_MS) {
+      const taskAgeMs = now.getTime() - createdAtTs.toMillis();
+      if (taskAgeMs < MIN_TASK_AGE_MS) {
         throw new HttpsError(
           "failed-precondition",
           "Task was just created. Please wait a moment before claiming XP."
@@ -366,6 +367,10 @@ export const awardActivityXp = onCall({ enforceAppCheck: true }, async (request)
       if (!checkInSnap.exists || checkInSnap.get("status") !== "COMPLETED") {
         throw new HttpsError("failed-precondition", "Habit check-in is not completed.");
       }
+      const checkInCreatedAt = checkInSnap.get("createdAt") as Timestamp | undefined;
+      if (!checkInCreatedAt || typeof checkInCreatedAt.toMillis !== "function") {
+        throw new HttpsError("failed-precondition", "Check-in server timestamp is missing.");
+      }
       const habitId = sanitizeId(checkInSnap.get("habitId"), "habitId");
       const dateKey = String(checkInSnap.get("dateKey") ?? "").trim();
       if (!isWithinTimezoneWindow(dateKey, now)) {
@@ -385,6 +390,9 @@ export const awardActivityXp = onCall({ enforceAppCheck: true }, async (request)
       const reduceGoal = habitSnap.get("reduceGoal") === true;
       const targetValue = Number(habitSnap.get("targetValue") ?? 1);
       const minValue = Number(habitSnap.get("minCompletionValue") ?? 1);
+      if (!Number.isFinite(loggedValue) || !Number.isFinite(targetValue) || targetValue <= 0) {
+        throw new HttpsError("failed-precondition", "Invalid habit or check-in value.");
+      }
       const meetsRule = reduceGoal
         ? loggedValue >= 0 && loggedValue <= targetValue
         : loggedValue >= minValue;
@@ -622,10 +630,17 @@ export const recordChallengeProgress = onCall({ enforceAppCheck: true }, async (
     typeof request.data?.evidenceNote === "string"
       ? request.data.evidenceNote.trim().slice(0, 400)
       : "";
+  const now = new Date();
   const sourceDateKey =
     typeof request.data?.dateKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(request.data.dateKey.trim())
       ? request.data.dateKey.trim()
-      : formatDateKeyUtc(new Date());
+      : formatDateKeyUtc(now);
+  if (!isWithinTimezoneWindow(sourceDateKey, now)) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Challenge progress date is outside the valid daily window."
+    );
+  }
 
   if (!Number.isInteger(rawDelta) || rawDelta <= 0 || rawDelta > 1000) {
     throw new HttpsError("invalid-argument", "Progress delta must be a positive integer (1..1000).");
@@ -634,12 +649,20 @@ export const recordChallengeProgress = onCall({ enforceAppCheck: true }, async (
   const userRef = db.collection("users").doc(uid);
   const memRef = userRef.collection("challenge_memberships").doc(challengeId);
   const challengeRef = db.collection("challenges").doc(challengeId);
+  const dayEventRef = userRef
+    .collection("activity_events")
+    .doc(`CHALLENGE_DAY_${challengeId}_${sourceDateKey}`.slice(0, 128));
+  const submissionId = `${challengeId}_${uid}_${sourceDateKey}`.slice(0, 128);
+  const subRef = db.collection("evidence_submissions").doc(submissionId);
 
   return db.runTransaction(async (tx) => {
-    const [memSnap, challengeSnap, userSnap] = await Promise.all([
+    // All reads strictly before any writes
+    const [memSnap, challengeSnap, userSnap, dayEventSnap, existingSub] = await Promise.all([
       tx.get(memRef),
       tx.get(challengeRef),
       tx.get(userRef),
+      tx.get(dayEventRef),
+      tx.get(subRef),
     ]);
     if (!memSnap.exists) {
       throw new HttpsError("not-found", "Join the challenge before logging progress.");
@@ -679,13 +702,17 @@ export const recordChallengeProgress = onCall({ enforceAppCheck: true }, async (
       throw new HttpsError("not-found", "Challenge definition not found.");
     }
 
-    // Prevent duplicate daily submissions for session-based challenges
-    if (unit.toLowerCase() === "sessions" && memData.lastContributedDateKey === sourceDateKey) {
+    const isSessionBased = unit.toLowerCase() === "sessions";
+    // Prevent duplicate daily submissions for session-based challenges via server-only event marker
+    if (
+      isSessionBased &&
+      (memData.lastContributedDateKey === sourceDateKey || dayEventSnap.exists)
+    ) {
       throw new HttpsError("already-exists", "Session progress already logged for today.");
     }
 
     const prevProgress = Number(memData.currentProgress ?? 0);
-    const boundedDelta = unit.toLowerCase() === "sessions" ? 1 : rawDelta;
+    const boundedDelta = isSessionBased ? 1 : rawDelta;
 
     // EVIDENCE, FRIEND, and ORGANISER modes NEVER self-complete — they create a PENDING_REVIEW record.
     if (verificationMode !== "SELF") {
@@ -701,13 +728,16 @@ export const recordChallengeProgress = onCall({ enforceAppCheck: true }, async (
           "Provide a short verification note (at least 3 characters)."
         );
       }
-      const submissionId = `${challengeId}_${uid}_${sourceDateKey}`.slice(0, 128);
-      const subRef = db.collection("evidence_submissions").doc(submissionId);
-      const existingSub = await tx.get(subRef);
       if (existingSub.exists && existingSub.get("status") === "PENDING_REVIEW") {
         throw new HttpsError(
           "already-exists",
           "A verification submission for today is already pending review."
+        );
+      }
+      if (existingSub.exists && existingSub.get("status") === "APPROVED" && isSessionBased) {
+        throw new HttpsError(
+          "already-exists",
+          "Session progress for today has already been approved."
         );
       }
 
@@ -756,6 +786,17 @@ export const recordChallengeProgress = onCall({ enforceAppCheck: true }, async (
     const nextProgress = Math.min(prevProgress + boundedDelta, targetValue);
     const newlyCompleted = nextProgress >= targetValue;
     const nextStatus = newlyCompleted ? "COMPLETED" : "ACTIVE";
+
+    if (isSessionBased) {
+      tx.create(dayEventRef, {
+        userId: uid,
+        sourceType: "CHALLENGE_DAY",
+        sourceId: `${challengeId}_${sourceDateKey}`,
+        challengeId,
+        dateKey: sourceDateKey,
+        verifiedAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     tx.update(memRef, {
       currentProgress: nextProgress,
@@ -832,22 +873,47 @@ export const reviewChallengeEvidence = onCall({ enforceAppCheck: true }, async (
   const reviewerName = String(reviewerSnap.get("displayName") ?? "Reviewer").slice(0, 60);
 
   return db.runTransaction(async (tx) => {
-    const [subSnap, challengeSnap, submitterSnap] = await Promise.all([
-      tx.get(subRef),
-      tx.get(db.collection("challenges").doc(challengeId)),
-      tx.get(db.collection("users").doc(submitterId)),
-    ]);
+    const userRef = db.collection("users").doc(submitterId);
+    const memRef = userRef.collection("challenge_memberships").doc(challengeId);
+    const entryId = `CHALLENGE_${challengeId}`.slice(0, 120);
+    const ledgerRef = userRef.collection("xp_ledger").doc(entryId);
+    const eventRef = userRef.collection("activity_events").doc(entryId);
+
+    // ALL reads must execute BEFORE any writes in Firestore transactions.
+    const [subSnap, challengeSnap, submitterSnap, memSnap, existingLedger, existingEvent, daily] =
+      await Promise.all([
+        tx.get(subRef),
+        tx.get(db.collection("challenges").doc(challengeId)),
+        tx.get(userRef),
+        tx.get(memRef),
+        tx.get(ledgerRef),
+        tx.get(eventRef),
+        computeTodayXpSummary(tx, submitterId),
+      ]);
+
     if (!subSnap.exists) {
       throw new HttpsError("not-found", "Evidence submission not found.");
     }
     if (subSnap.get("status") !== "PENDING_REVIEW") {
       throw new HttpsError("already-exists", "This submission has already been reviewed.");
     }
-
-    const memRef = db.collection("users").doc(submitterId).collection("challenge_memberships").doc(challengeId);
-    const memSnap = await tx.get(memRef);
     if (!memSnap.exists) {
       throw new HttpsError("not-found", "Submitter challenge membership not found.");
+    }
+
+    const dateKey = String(subSnap.get("dateKey") ?? formatDateKeyUtc(new Date()));
+    const unit = String(subSnap.get("unit") ?? challengeSnap.get("unit") ?? "sessions");
+    const isSessionBased = unit.toLowerCase() === "sessions";
+    const dayEventRef = userRef
+      .collection("activity_events")
+      .doc(`CHALLENGE_DAY_${challengeId}_${dateKey}`.slice(0, 128));
+    const dayEventSnap = isSessionBased && approve ? await tx.get(dayEventRef) : null;
+
+    if (approve && isSessionBased && dayEventSnap?.exists) {
+      throw new HttpsError(
+        "already-exists",
+        "Session progress for this date has already been verified."
+      );
     }
 
     const reviewStatus = approve ? "APPROVED" : "REJECTED";
@@ -894,11 +960,22 @@ export const reviewChallengeEvidence = onCall({ enforceAppCheck: true }, async (
       : challengeId;
 
     const prevProgress = Number(memSnap.get("currentProgress") ?? 0);
-    const delta = Math.max(1, Math.min(Number(subSnap.get("requestedDelta") ?? 1), 1000));
+    const delta = isSessionBased ? 1 : Math.max(1, Math.min(Number(subSnap.get("requestedDelta") ?? 1), 1000));
     const nextProgress = Math.min(prevProgress + delta, targetValue);
     const newlyCompleted = nextProgress >= targetValue;
     const nextMemStatus = newlyCompleted ? "COMPLETED" : "ACTIVE";
-    const dateKey = String(subSnap.get("dateKey") ?? formatDateKeyUtc(new Date()));
+
+    if (isSessionBased) {
+      tx.create(dayEventRef, {
+        userId: submitterId,
+        sourceType: "CHALLENGE_DAY",
+        sourceId: `${challengeId}_${dateKey}`,
+        challengeId,
+        dateKey,
+        reviewerId: reviewerUid,
+        verifiedAt: FieldValue.serverTimestamp(),
+      });
+    }
 
     tx.update(memRef, {
       currentProgress: nextProgress,
@@ -915,49 +992,38 @@ export const reviewChallengeEvidence = onCall({ enforceAppCheck: true }, async (
 
     let xpAdded = 0;
     let coinsAdded = 0;
-    if (newlyCompleted && submitterSnap.exists) {
-      const entryId = `CHALLENGE_${challengeId}`.slice(0, 120);
-      const userRef = db.collection("users").doc(submitterId);
-      const ledgerRef = userRef.collection("xp_ledger").doc(entryId);
-      const eventRef = userRef.collection("activity_events").doc(entryId);
-      const [existingLedger, existingEvent, daily] = await Promise.all([
-        tx.get(ledgerRef),
-        tx.get(eventRef),
-        computeTodayXpSummary(tx, submitterId),
-      ]);
-      if (!existingLedger.exists && !existingEvent.exists) {
-        const remainingCap = Math.max(0, DAILY_XP_CAP - daily.totalXp);
-        xpAdded = Math.min(xpReward, remainingCap);
-        coinsAdded = xpAdded > 0 ? coinReward : 0;
-        if (xpAdded > 0 || coinsAdded > 0) {
-          const profileData = submitterSnap.data() ?? {};
-          const newXp = Number(profileData.xp ?? 0) + xpAdded;
-          const newCoins = Number(profileData.coins ?? 0) + coinsAdded;
-          const newLevel = levelForXp(newXp);
-          tx.create(eventRef, {
-            userId: submitterId,
-            sourceType: "CHALLENGE",
-            sourceId: challengeId,
-            reviewerId: reviewerUid,
-            verifiedAt: FieldValue.serverTimestamp(),
-          });
-          tx.create(ledgerRef, {
-            userId: submitterId,
-            sourceType: "CHALLENGE",
-            sourceId: challengeId,
-            description: `Verified challenge: ${challengeTitle}`.slice(0, 200),
-            xpDelta: xpAdded,
-            coinDelta: coinsAdded,
-            createdAt: FieldValue.serverTimestamp(),
-          });
-          tx.update(userRef, {
-            xp: newXp,
-            level: newLevel,
-            coins: newCoins,
-            updatedAt: FieldValue.serverTimestamp(),
-          });
-          await syncLeaderboardProjection(tx, submitterId, profileData, newXp, newLevel);
-        }
+    if (newlyCompleted && submitterSnap.exists && !existingLedger.exists && !existingEvent.exists) {
+      const remainingCap = Math.max(0, DAILY_XP_CAP - daily.totalXp);
+      xpAdded = Math.min(xpReward, remainingCap);
+      coinsAdded = xpAdded > 0 ? coinReward : 0;
+      if (xpAdded > 0 || coinsAdded > 0) {
+        const profileData = submitterSnap.data() ?? {};
+        const newXp = Number(profileData.xp ?? 0) + xpAdded;
+        const newCoins = Number(profileData.coins ?? 0) + coinsAdded;
+        const newLevel = levelForXp(newXp);
+        tx.create(eventRef, {
+          userId: submitterId,
+          sourceType: "CHALLENGE",
+          sourceId: challengeId,
+          reviewerId: reviewerUid,
+          verifiedAt: FieldValue.serverTimestamp(),
+        });
+        tx.create(ledgerRef, {
+          userId: submitterId,
+          sourceType: "CHALLENGE",
+          sourceId: challengeId,
+          description: `Verified challenge: ${challengeTitle}`.slice(0, 200),
+          xpDelta: xpAdded,
+          coinDelta: coinsAdded,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.update(userRef, {
+          xp: newXp,
+          level: newLevel,
+          coins: newCoins,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        await syncLeaderboardProjection(tx, submitterId, profileData, newXp, newLevel);
       }
     }
 
@@ -1109,6 +1175,7 @@ export const reviewCollegeMembershipRequest = onCall({ enforceAppCheck: true }, 
   }
 
   return db.runTransaction(async (tx) => {
+    // ALL reads strictly before any writes
     const [reqSnap, userSnap, collegeSnap] = await Promise.all([
       tx.get(reqRef),
       tx.get(db.collection("users").doc(targetUid)),
@@ -1124,6 +1191,18 @@ export const reviewCollegeMembershipRequest = onCall({ enforceAppCheck: true }, 
       throw new HttpsError("not-found", "Target user profile not found.");
     }
 
+    const prevCollegeId = String(userSnap.get("verifiedCollegeId") ?? "");
+    const shouldSwitchCollege = approve && prevCollegeId !== collegeId;
+    const prevRef =
+      shouldSwitchCollege && prevCollegeId
+        ? db.collection("colleges").doc(prevCollegeId)
+        : null;
+    const prevSnap = prevRef ? await tx.get(prevRef) : null;
+
+    if (approve && (!collegeSnap.exists || collegeSnap.get("verified") !== true)) {
+      throw new HttpsError("failed-precondition", "College is no longer verified.");
+    }
+
     const nextStatus = approve ? "APPROVED" : "REJECTED";
     tx.update(reqRef, {
       status: nextStatus,
@@ -1134,20 +1213,12 @@ export const reviewCollegeMembershipRequest = onCall({ enforceAppCheck: true }, 
     });
 
     if (approve) {
-      if (!collegeSnap.exists || collegeSnap.get("verified") !== true) {
-        throw new HttpsError("failed-precondition", "College is no longer verified.");
-      }
-      const prevCollegeId = String(userSnap.get("verifiedCollegeId") ?? "");
-      if (prevCollegeId !== collegeId) {
-        if (prevCollegeId) {
-          const prevRef = db.collection("colleges").doc(prevCollegeId);
-          const prevSnap = await tx.get(prevRef);
-          if (prevSnap.exists && Number(prevSnap.get("memberCount") ?? 0) > 0) {
-            tx.update(prevRef, {
-              memberCount: FieldValue.increment(-1),
-              updatedAt: FieldValue.serverTimestamp(),
-            });
-          }
+      if (shouldSwitchCollege) {
+        if (prevRef && prevSnap?.exists && Number(prevSnap.get("memberCount") ?? 0) > 0) {
+          tx.update(prevRef, {
+            memberCount: FieldValue.increment(-1),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
         }
         tx.update(db.collection("colleges").doc(collegeId), {
           memberCount: FieldValue.increment(1),
@@ -1246,14 +1317,64 @@ export const reviewOrganiserRequest = onCall({ enforceAppCheck: true }, async (r
   const approve = request.data?.approve === true;
 
   const reqRef = db.collection("organiser_requests").doc(requestId);
-  const reqSnap = await reqRef.get();
-  if (!reqSnap.exists) {
-    throw new HttpsError("not-found", "Organiser request not found.");
-  }
-  const reqData = reqSnap.data() ?? {};
-  const targetUid = sanitizeId(reqData.userId, "userId");
-  const collegeId = sanitizeId(reqData.collegeId, "collegeId");
   const status = approve ? "APPROVED" : "REJECTED";
+
+  // Perform PENDING check, self-approval block, and DB transition BEFORE mutating Auth custom claims.
+  const { targetUid, collegeId } = await db.runTransaction(async (tx) => {
+    const reqSnap = await tx.get(reqRef);
+    if (!reqSnap.exists) {
+      throw new HttpsError("not-found", "Organiser request not found.");
+    }
+    if (reqSnap.get("status") !== "PENDING") {
+      throw new HttpsError("already-exists", "Organiser request has already been reviewed.");
+    }
+    const reqData = reqSnap.data() ?? {};
+    const tUid = sanitizeId(reqData.userId, "userId");
+    const cId = sanitizeId(reqData.collegeId, "collegeId");
+    if (adminUid === tUid) {
+      throw new HttpsError("permission-denied", "You cannot review your own organiser request.");
+    }
+
+    const userRef = db.collection("users").doc(tUid);
+    const collegeRef = db.collection("colleges").doc(cId);
+    const [userSnap, collegeSnap] = await Promise.all([
+      tx.get(userRef),
+      tx.get(collegeRef),
+    ]);
+    if (approve && !collegeSnap.exists) {
+      throw new HttpsError("not-found", "Associated college does not exist.");
+    }
+    if (approve && !userSnap.exists) {
+      throw new HttpsError("not-found", "Target user profile not found.");
+    }
+
+    tx.update(reqRef, {
+      status,
+      reviewedBy: adminUid,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    if (approve) {
+      tx.update(userRef, {
+        role: "ORGANISER",
+        verifiedCollegeId: cId,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.update(collegeRef, {
+        organiserUids: FieldValue.arrayUnion(tUid),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+    tx.create(db.collection("audit_logs").doc(), {
+      actorId: adminUid,
+      actorEmail: String(request.auth?.token?.email ?? adminUid),
+      action: `ORGANISER_${status}`,
+      targetType: "ORGANISER_REQUEST",
+      targetId: requestId,
+      details: `${status} organiser request for college ${cId}`,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    return { targetUid: tUid, collegeId: cId };
+  });
 
   if (approve) {
     const targetUser = await authAdmin.getUser(targetUid);
@@ -1264,35 +1385,188 @@ export const reviewOrganiserRequest = onCall({ enforceAppCheck: true }, async (r
     });
   }
 
-  await db.runTransaction(async (tx) => {
+  return { ok: true, status };
+});
+
+// --- 6b. TRUSTED CAMPUS VERIFICATION REQUEST REVIEW (Global Admin Only) ---
+export const reviewCampusRequest = onCall({ enforceAppCheck: true }, async (request) => {
+  const adminUid = await requireAdmin(request);
+  const requestId = sanitizeId(request.data?.requestId, "requestId");
+  const approve = request.data?.approve === true;
+  const reviewNote =
+    typeof request.data?.reviewNote === "string"
+      ? request.data.reviewNote.trim().slice(0, 400)
+      : "";
+
+  const reqRef = db.collection("campus_requests").doc(requestId);
+  const nextStatus = approve ? "APPROVED" : "REJECTED";
+
+  return db.runTransaction(async (tx) => {
+    const reqSnap = await tx.get(reqRef);
+    if (!reqSnap.exists) {
+      throw new HttpsError("not-found", "Campus verification request not found.");
+    }
+    if (reqSnap.get("status") !== "PENDING") {
+      throw new HttpsError("already-exists", "Campus request has already been reviewed.");
+    }
+
+    const reqData = reqSnap.data() ?? {};
+    const requesterId = sanitizeId(reqData.requesterId, "requesterId");
+    if (adminUid === requesterId) {
+      throw new HttpsError("permission-denied", "You cannot approve or reject your own campus request.");
+    }
+
+    const requesterRef = db.collection("users").doc(requesterId);
+    const requesterSnap = approve ? await tx.get(requesterRef) : null;
+    const prevCollegeId = approve && requesterSnap?.exists
+      ? String(requesterSnap.get("verifiedCollegeId") ?? "")
+      : "";
+    const prevCollegeRef = prevCollegeId ? db.collection("colleges").doc(prevCollegeId) : null;
+    const prevCollegeSnap = prevCollegeRef ? await tx.get(prevCollegeRef) : null;
+
     tx.update(reqRef, {
-      status,
+      status: nextStatus,
       reviewedBy: adminUid,
       updatedAt: FieldValue.serverTimestamp(),
     });
+
+    let createdCollegeId = "";
+    const collegeName = String(reqData.collegeName ?? "").trim().slice(0, 120);
+    const city = String(reqData.city ?? "").trim().slice(0, 80);
     if (approve) {
-      tx.update(db.collection("users").doc(targetUid), {
-        role: "ORGANISER",
-        verifiedCollegeId: collegeId,
+      if (collegeName.length < 2 || city.length < 2) {
+        throw new HttpsError("failed-precondition", "Campus name and city are invalid.");
+      }
+      const departments = Array.isArray(reqData.departments)
+        ? reqData.departments.map((d: unknown) => String(d ?? "").trim()).filter(Boolean).slice(0, 30)
+        : [];
+      const hostels = Array.isArray(reqData.hostels)
+        ? reqData.hostels.map((h: unknown) => String(h ?? "").trim()).filter(Boolean).slice(0, 30)
+        : [];
+
+      const collegeRef = db.collection("colleges").doc();
+      createdCollegeId = collegeRef.id;
+      const assignRequester = Boolean(requesterSnap?.exists);
+
+      if (assignRequester && prevCollegeRef && prevCollegeSnap?.exists && Number(prevCollegeSnap.get("memberCount") ?? 0) > 0) {
+        tx.update(prevCollegeRef, {
+          memberCount: FieldValue.increment(-1),
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+
+      tx.create(collegeRef, {
+        name: collegeName,
+        city,
+        verified: true,
+        memberCount: assignRequester ? 1 : 0,
+        departments,
+        hostels,
+        organiserUids: [],
+        createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       });
-      tx.update(db.collection("colleges").doc(collegeId), {
-        organiserUids: FieldValue.arrayUnion(targetUid),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+
+      if (assignRequester) {
+        tx.update(requesterRef, {
+          verifiedCollegeId: createdCollegeId,
+          selectedCollegeId: createdCollegeId,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(
+          requesterRef.collection("private").doc("academic"),
+          {
+            userId: requesterId,
+            collegeName: collegeName.slice(0, 80),
+            updatedAt: FieldValue.serverTimestamp(),
+            createdAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
     }
+
     tx.create(db.collection("audit_logs").doc(), {
       actorId: adminUid,
       actorEmail: String(request.auth?.token?.email ?? adminUid),
-      action: `ORGANISER_${status}`,
-      targetType: "ORGANISER_REQUEST",
-      targetId: requestId,
-      details: `${status} organiser request for college ${collegeId}`,
+      action: `CAMPUS_VERIFICATION_${nextStatus}`,
+      targetType: "CAMPUS_REQUEST",
+      targetId: createdCollegeId || requestId,
+      details: `${nextStatus} campus: ${collegeName} (${city})${reviewNote ? ` — ${reviewNote}` : ""}`.slice(0, 400),
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    return { ok: true, status: nextStatus, collegeId: createdCollegeId };
+  });
+});
+
+// --- 6c. CREATE VERIFIED COLLEGE (Global Admin Only) ---
+export const createVerifiedCollege = onCall({ enforceAppCheck: true }, async (request) => {
+  const adminUid = await requireAdmin(request);
+  const name = typeof request.data?.name === "string" ? request.data.name.trim().slice(0, 120) : "";
+  const city = typeof request.data?.city === "string" ? request.data.city.trim().slice(0, 80) : "";
+  if (name.length < 2 || city.length < 2) {
+    throw new HttpsError("invalid-argument", "College name and city must be at least 2 characters.");
+  }
+  const departments = Array.isArray(request.data?.departments)
+    ? request.data.departments.map((d: unknown) => String(d ?? "").trim().slice(0, 60)).filter(Boolean).slice(0, 30)
+    : [];
+  const hostels = Array.isArray(request.data?.hostels)
+    ? request.data.hostels.map((h: unknown) => String(h ?? "").trim().slice(0, 60)).filter(Boolean).slice(0, 30)
+    : [];
+
+  const collegeRef = db.collection("colleges").doc();
+  await db.runTransaction(async (tx) => {
+    tx.create(collegeRef, {
+      name,
+      city,
+      verified: true,
+      memberCount: 0,
+      departments,
+      hostels,
+      organiserUids: [],
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.create(db.collection("audit_logs").doc(), {
+      actorId: adminUid,
+      actorEmail: String(request.auth?.token?.email ?? adminUid),
+      action: "CREATE_COLLEGE",
+      targetType: "COLLEGE",
+      targetId: collegeRef.id,
+      details: `Added verified campus: ${name} (${city})`.slice(0, 400),
       createdAt: FieldValue.serverTimestamp(),
     });
   });
 
-  return { ok: true, status };
+  return { ok: true, collegeId: collegeRef.id };
+});
+
+// --- 6d. DELETE VERIFIED COLLEGE (Global Admin Only) ---
+export const deleteVerifiedCollege = onCall({ enforceAppCheck: true }, async (request) => {
+  const adminUid = await requireAdmin(request);
+  const collegeId = sanitizeId(request.data?.collegeId, "collegeId");
+  const collegeRef = db.collection("colleges").doc(collegeId);
+
+  await db.runTransaction(async (tx) => {
+    const colSnap = await tx.get(collegeRef);
+    if (!colSnap.exists) {
+      throw new HttpsError("not-found", "College not found.");
+    }
+    const collegeName = String(colSnap.get("name") ?? collegeId).slice(0, 120);
+    tx.delete(collegeRef);
+    tx.create(db.collection("audit_logs").doc(), {
+      actorId: adminUid,
+      actorEmail: String(request.auth?.token?.email ?? adminUid),
+      action: "REMOVE_COLLEGE",
+      targetType: "COLLEGE",
+      targetId: collegeId,
+      details: `Removed campus: ${collegeName}`.slice(0, 400),
+      createdAt: FieldValue.serverTimestamp(),
+    });
+  });
+
+  return { ok: true, collegeId };
 });
 
 // --- 7. SYNC NON-PII LEADERBOARD PROJECTION ON PROFILE VISIBILITY CHANGES ---
